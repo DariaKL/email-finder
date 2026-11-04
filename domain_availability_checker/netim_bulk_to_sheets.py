@@ -156,9 +156,11 @@ def scrape_batch_statuses(
             raise NetimRateLimitError("Netim returned HTTP 429 Too Many Requests")
         if response and response.status in {403, 503}:
             raise NetimAccessError(f"Netim search page returned HTTP {response.status}")
-        page.locator("#recherche-multiple-trigger").wait_for(state="visible", timeout=10000)
-        page.locator("#recherche-multiple-trigger").click(timeout=10000)
         textarea = page.locator("#recherche-domaine-input_multiple")
+        if not textarea.is_visible():
+            bulk_toggle = page.locator("#recherche-multiple-trigger")
+            bulk_toggle.wait_for(state="visible", timeout=10000)
+            bulk_toggle.click(timeout=10000)
         textarea.wait_for(state="visible", timeout=10000)
         textarea.fill("\n".join(domains))
         page.locator("#trigger-search-multiple").click(timeout=10000)

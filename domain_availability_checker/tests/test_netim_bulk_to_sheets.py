@@ -30,18 +30,30 @@ class FakeLocator:
     def wait_for(self, **_kwargs):
         return None
 
+    def is_visible(self):
+        if self.selector == "#recherche-multiple-trigger":
+            return not self.page.bulk_mode
+        if self.selector in {"#recherche-domaine-input_multiple", "#trigger-search-multiple"}:
+            return self.page.bulk_mode
+        return True
+
     def fill(self, _value):
         return None
 
     def click(self, **_kwargs):
-        if self.selector == "#trigger-search-multiple":
+        if self.selector == "#recherche-multiple-trigger":
+            self.page.bulk_mode = True
+            self.page.toggle_clicks += 1
+        elif self.selector == "#trigger-search-multiple":
             for callback in self.page.callbacks:
                 callback(self.page.ajax_response)
 
 
 class FakePage:
-    def __init__(self, ajax_response):
+    def __init__(self, ajax_response, bulk_mode=False):
         self.ajax_response = ajax_response
+        self.bulk_mode = bulk_mode
+        self.toggle_clicks = 0
         self.callbacks = []
 
     def on(self, _event, callback):
@@ -70,6 +82,18 @@ class NetimBulkTests(unittest.TestCase):
         )
 
         self.assertEqual(netim.scrape_batch_statuses(page, ["example.com"], 1), {"example.com": "available"})
+        self.assertEqual(page.toggle_clicks, 1)
+
+    def test_existing_bulk_mode_does_not_click_hidden_toggle(self):
+        page = FakePage(
+            FakeResponse(200, {"example.com": '<div class="resultat success">Available</div>'}),
+            bulk_mode=True,
+        )
+
+        result = netim.scrape_batch_statuses(page, ["example.com"], 1)
+
+        self.assertEqual(result, {"example.com": "available"})
+        self.assertEqual(page.toggle_clicks, 0)
 
     def test_ajax_429_is_reported_as_rate_limit(self):
         page = FakePage(FakeResponse(429))
