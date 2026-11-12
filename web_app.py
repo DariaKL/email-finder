@@ -49,6 +49,7 @@ DOMAIN_STATUS_MODES = {
     "rdap": None,
 }
 domain_status_processes = {}
+domain_status_stop_requested = {mode: False for mode in DOMAIN_STATUS_MODES}
 domain_status_logs = {mode: deque(maxlen=300) for mode in DOMAIN_STATUS_MODES}
 domain_status_lock = threading.RLock()
 
@@ -394,6 +395,8 @@ def domain_status_state():
                 status = "idle"
             elif return_code is None:
                 status = "running"
+            elif domain_status_stop_requested[mode]:
+                status = "stopped"
             else:
                 status = "done" if return_code == 0 else "error"
             workers[mode] = {
@@ -429,6 +432,7 @@ def start_domain_status(mode):
                 }), 409
 
         domain_status_logs[mode].clear()
+        domain_status_stop_requested[mode] = False
         domain_status_logs[mode].append("Starting checker; connecting to Airtable...")
         command = [
             _domain_status_python(),
@@ -493,6 +497,7 @@ def stop_domain_status(mode):
                 os.killpg(process.pid, signal.SIGTERM)
         except (OSError, subprocess.SubprocessError) as error:
             return jsonify({"error": f"Could not stop status checker: {error}"}), 500
+        domain_status_stop_requested[mode] = True
     return jsonify({"ok": True, "mode": mode})
 
 

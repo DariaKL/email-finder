@@ -33,6 +33,7 @@ PER_REGISTRY_INTERVAL_SEC = 1.0
 MAX_RETRIES = 4
 MAX_CONSECUTIVE_REGISTRY_FAILURES = 2
 BATCH_SIZE = 10
+ACCESS_BLOCK_RESULTS = {"http_401", "http_403", "http_429", "registry_unavailable"}
 STOP_REQUESTED = threading.Event()
 
 
@@ -190,6 +191,8 @@ def classify_domain(
                     return "free", "classified"
                 last_result = "ambiguous_404"
                 continue
+            if response.status_code in {401, 403, 429}:
+                return "need to check", f"http_{response.status_code}"
             if response.status_code not in {429, 500, 502, 503, 504}:
                 return "need to check", f"http_{response.status_code}"
 
@@ -258,7 +261,14 @@ def check_registry_group(domains, services, limiter, results) -> None:
             except Exception as exc:
                 status, result = "need to check", f"worker_error:{type(exc).__name__}"
 
-            if result in {"connect_timeout", "network_or_json_error", "retry_exhausted"}:
+            if result in {"http_401", "http_403", "http_429"}:
+                registry_unavailable = True
+                print(
+                    f"RDAP registry {host} returned {result.removeprefix('http_')}; "
+                    "stopping checks for this registry group.",
+                    flush=True,
+                )
+            elif result in {"connect_timeout", "network_or_json_error", "retry_exhausted"}:
                 consecutive_failures += 1
                 if consecutive_failures >= MAX_CONSECUTIVE_REGISTRY_FAILURES:
                     registry_unavailable = True
@@ -270,6 +280,11 @@ def check_registry_group(domains, services, limiter, results) -> None:
             else:
                 consecutive_failures = 0
         results.put((domain, status, result))
+
+
+def should_stop_for_access_blocks(completed: int, counts: Counter[str]) -> bool:
+    blocked = sum(counts[result] for result in ACCESS_BLOCK_RESULTS)
+    return completed >= 10 and counts["free"] == 0 and counts["busy"] == 0 and blocked == completed
 
 
 def write_batch(table, pending: list[dict]) -> None:
@@ -352,6 +367,15 @@ def run(
             counts[result] += 1
             if status:
                 counts[status] += 1
+            if should_stop_for_access_blocks(completed, counts):
+                print(
+                    f"No RDAP classifications after {completed} checks; all responses were access-blocked. "
+                    "Stopping without writing unconfirmed statuses.",
+                    flush=True,
+                )
+                STOP_REQUESTED.set()
+                break
+            if status:
                 if recheck_need_to_check and status == "need to check":
                     counts["unchanged"] += len(targets[domain])
                 else:
@@ -359,17 +383,22 @@ def run(
                         {"id": record_id, "fields": {RDAP_FIELD: status}}
                         for record_id in targets[domain]
                     )
-                if len(pending_updates) >= BATCH_SIZE:
+                if completed >= 10 and len(pending_updates) >= BATCH_SIZE:
                     write_batch(table, pending_updates)
                     counts["written"] += len(pending_updates)
                     pending_updates.clear()
 
             if completed % 10 == 0 or completed == total_domains:
+                reasons = ", ".join(
+                    f"{reason}={count}"
+                    for reason, count in sorted(counts.items())
+                    if reason not in {"free", "busy", "need to check", "written", "unchanged"}
+                ) or "none"
                 print(
                     f"Progress {completed}/{total_domains}; free={counts['free']}; "
                     f"busy={counts['busy']}; written={counts['written']}; "
                     f"need_to_check={counts['need to check']}; unchanged={counts['unchanged']}; unresolved="
-                    f"{completed - counts['free'] - counts['busy'] - counts['need to check']}.",
+                    f"{completed - counts['free'] - counts['busy'] - counts['need to check']}; reasons={reasons}.",
                     flush=True,
                 )
             if STOP_REQUESTED.is_set():
@@ -380,11 +409,16 @@ def run(
         counts["written"] += len(pending_updates)
 
     unresolved = completed - counts["free"] - counts["busy"] - counts["need to check"]
+    reasons = ", ".join(
+        f"{reason}={count}"
+        for reason, count in sorted(counts.items())
+        if reason not in {"free", "busy", "need to check", "written", "unchanged"}
+    ) or "none"
     print(
         f"Finished: processed={completed}/{total_domains}; written={counts['written']}; "
         f"free={counts['free']}; busy={counts['busy']}; "
         f"need_to_check={counts['need to check']}; unchanged={counts['unchanged']}; unresolved={unresolved}; "
-        f"stopped={STOP_REQUESTED.is_set()}.",
+        f"stopped={STOP_REQUESTED.is_set()}; reasons={reasons}.",
         flush=True,
     )
     return 0 if not unresolved and not STOP_REQUESTED.is_set() else 1

@@ -142,6 +142,7 @@ tr:hover { background:#f8f9fa; }
                     <button class="btn btn-stop" id="domainStatusStop-rdap" onclick="stopDomainStatus('rdap')" disabled>■ Зупинити</button>
                 </div>
                 <label class="rdap-recheck-option"><input type="checkbox" id="domainStatusRdapRecheck"> Перевірити заново вже заповнені RDAP-статуси</label>
+                <label class="rdap-recheck-option"><input type="checkbox" id="domainStatusRdapRecheckNeedToCheck"> Повторити лише статуси need to check</label>
                 <div class="log-panel" id="domainStatusLog-rdap" aria-live="polite">Очікує запуску</div>
             </section>
         </div>
@@ -201,11 +202,19 @@ function switchTab(name) {
 
 const domainStatusModes = ['instant', 'netim', 'netim_rdap', 'rdap'];
 const domainStatusClient = Object.fromEntries(domainStatusModes.map(mode => [mode, 'idle']));
+const rdapRecheckExisting = document.getElementById('domainStatusRdapRecheck');
+const rdapRecheckNeedToCheck = document.getElementById('domainStatusRdapRecheckNeedToCheck');
+rdapRecheckExisting.addEventListener('change', () => {
+    if (rdapRecheckExisting.checked) rdapRecheckNeedToCheck.checked = false;
+});
+rdapRecheckNeedToCheck.addEventListener('change', () => {
+    if (rdapRecheckNeedToCheck.checked) rdapRecheckExisting.checked = false;
+});
 
 function setDomainStatus(mode, status) {
     domainStatusClient[mode] = status;
     const label = document.getElementById(`domainStatusLabel-${mode}`);
-    const names = {idle:'Idle', running:'Running', loading:'Starting...', done:'Done', error:'Error'};
+    const names = {idle:'Idle', running:'Running', loading:'Starting...', done:'Done', stopped:'Stopped', error:'Error'};
     label.textContent = names[status] || status;
     label.className = `status-label ${status === 'idle' ? 'stopped' : status}`;
     const active = status === 'running' || status === 'loading';
@@ -238,7 +247,8 @@ async function startDomainStatus(mode) {
         if (mode === 'rdap') {
             options.headers = {'Content-Type':'application/json'};
             options.body = JSON.stringify({
-                recheck_existing: document.getElementById('domainStatusRdapRecheck').checked
+                recheck_existing: rdapRecheckExisting.checked,
+                recheck_need_to_check: rdapRecheckNeedToCheck.checked
             });
         }
         const response = await fetch(`/domain-status/start/${mode}`, options);

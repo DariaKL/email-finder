@@ -9,9 +9,10 @@ import time
 from pathlib import Path
 
 from pyairtable import Api
+from requests.exceptions import HTTPError
 from playwright.sync_api import sync_playwright
 
-from instant_bulk_to_sheets import scrape_batch_statuses as scrape_instant_batch
+from instant_bulk_to_sheets import InstantAccessError, scrape_batch_statuses as scrape_instant_batch
 from netim_bulk_to_sheets import (
     NetimAccessError,
     NetimRateLimitError,
@@ -70,10 +71,35 @@ def chunks(items: list, size: int) -> list[list]:
     return [items[index : index + size] for index in range(0, len(items), size)]
 
 
-def update_airtable(table, updates: list[dict]) -> None:
+def update_airtable(table, updates: list[dict]) -> int:
+    written = 0
     for batch in chunks(updates, 10):
-        table.batch_update(batch, typecast=True)
-        time.sleep(0.22)
+        pending = batch
+        while pending:
+            try:
+                table.batch_update(pending, typecast=True)
+            except HTTPError as error:
+                response = error.response
+                if getattr(response, "status_code", None) != 422:
+                    raise
+                try:
+                    error_info = response.json().get("error", {})
+                except (AttributeError, ValueError):
+                    raise
+                if error_info.get("type") != "ROW_DOES_NOT_EXIST":
+                    raise
+                message = str(error_info.get("message", ""))
+                missing_ids = [update["id"] for update in pending if update["id"] in message]
+                if len(missing_ids) != 1:
+                    raise
+                missing_id = missing_ids[0]
+                print(f"  Skipping missing Airtable record {missing_id} and retrying the rest of the batch.", flush=True)
+                pending = [update for update in pending if update["id"] != missing_id]
+                continue
+            written += len(pending)
+            time.sleep(0.22)
+            break
+    return written
 
 
 def save_statuses(table, records: list[dict], field_name: str, statuses: dict[str, str]) -> int:
@@ -83,8 +109,7 @@ def save_statuses(table, records: list[dict], field_name: str, statuses: dict[st
         status = statuses.get(domain)
         if status:
             updates.append({"id": record["id"], "fields": {field_name: status}})
-    update_airtable(table, updates)
-    return len(updates)
+    return update_airtable(table, updates)
 
 
 def save_prices(table, records: list[dict], prices: dict[str, float]) -> int:
@@ -95,8 +120,7 @@ def save_prices(table, records: list[dict], prices: dict[str, float]) -> int:
         domain = normalize_domain(fields.get(SETTINGS["field_domain"]))
         if not str(fields.get(price_field, "") or "").strip() and domain in prices:
             updates.append({"id": record["id"], "fields": {price_field: prices[domain]}})
-    update_airtable(table, updates)
-    return len(updates)
+    return update_airtable(table, updates)
 
 
 def select_netim_records(records: list[dict], mode: str) -> list[dict]:
@@ -107,10 +131,9 @@ def select_netim_records(records: list[dict], mode: str) -> list[dict]:
             record
             for record in records
             if normalize_domain(record.get("fields", {}).get(domain_field))
-            and str(record.get("fields", {}).get(SETTINGS["field_instant"], "")).strip().lower()
-            == "available"
             and str(record.get("fields", {}).get(SETTINGS["field_rdap"], "")).strip().lower()
-            in {"", "need to check"}
+            == "need to check"
+            and not str(record.get("fields", {}).get(netim_field, "") or "").strip()
         ]
     return [
         record
@@ -136,11 +159,21 @@ def check_instant(domains: list[str]) -> dict[str, str] | None:
                 slow_mo_ms=0,
                 wait_timeout_sec=SETTINGS["instant_timeout_sec"],
             )
-            return {
+            confirmed = {
                 domain: status
                 for domain, (status, _details) in results.items()
                 if status in {"available", "taken"}
             }
+            if not confirmed:
+                diagnostics = next(
+                    (details for _status, details in results.values() if details),
+                    "no API or visible results matched the submitted domains",
+                )
+                raise RuntimeError(f"Instant returned no confirmed statuses ({diagnostics})")
+            return confirmed
+        except InstantAccessError as error:
+            print(f"  Instant access blocked ({error}); stopping without retrying.", flush=True)
+            return None
         except Exception as error:
             print(f"  Instant attempt {attempt}/{SETTINGS['max_batch_attempts']} failed: {error}", flush=True)
             if attempt < SETTINGS["max_batch_attempts"]:

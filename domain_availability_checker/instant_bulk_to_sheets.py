@@ -42,6 +42,10 @@ SETTINGS = {
 }
 
 
+class InstantAccessError(RuntimeError):
+    pass
+
+
 @dataclass(slots=True)
 class RowDomain:
     row: int
@@ -210,33 +214,66 @@ def scrape_batch_statuses(
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless, slow_mo=slow_mo_ms)
         page = browser.new_page()
-        page.goto("https://instantdomainsearch.com/bulk-domain-search", wait_until="domcontentloaded")
+        navigation_response = page.goto(
+            "https://instantdomainsearch.com/bulk-domain-search",
+            wait_until="domcontentloaded",
+        )
 
-        api_out: dict[str, tuple[str, str]] = {}
+        api_domain_keys: set[str] = set()
+        api_statuses: list[int] = []
+        check_statuses: list[int] = []
+        blocked_checks: list[str] = []
+        api_item_count = 0
+        api_sample_fields: str | None = None
+        api_parse_errors: list[str] = []
+        request_failures: list[str] = []
+        page_errors: list[str] = []
+        dom_row_count = 0
 
         def on_response(response) -> None:
+            nonlocal api_item_count, api_sample_fields
+            if "/services/check" in response.url:
+                check_statuses.append(response.status)
+                if response.status in {401, 403, 429}:
+                    blocked_checks.append(f"/services/check HTTP {response.status}")
+                return
             if "/services/bulk-check" not in response.url:
+                return
+            api_statuses.append(response.status)
+            if response.status != 200:
                 return
             try:
                 payload = response.json() or {}
-            except Exception:
+            except Exception as error:
+                api_parse_errors.append(f"invalid JSON ({type(error).__name__})")
                 return
-            for item in payload.get("results", []):
-                label = (item.get("label") or "").strip().lower()
-                tld = (item.get("tld") or "").strip().lower()
+            items = payload.get("results") if isinstance(payload, dict) else None
+            if not isinstance(items, list):
+                api_parse_errors.append("response has no results list")
+                return
+            api_item_count += len(items)
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if api_sample_fields is None:
+                    api_sample_fields = ",".join(sorted(item))
+                label = str(item.get("label") or "").strip().lower()
+                tld = str(item.get("tld") or "").strip().lower()
                 if not label or not tld:
                     continue
                 full = normalize_domain(f"{label}.{tld}")
+                api_domain_keys.add(full)
 
-                is_registered = bool(item.get("isRegistered"))
-                if is_registered:
-                    etld_count = item.get("etldCount")
-                    details = f"{etld_count} taken" if isinstance(etld_count, int) else "Lookup"
-                    api_out[full] = ("taken", details)
-                else:
-                    api_out[full] = ("available", "Continue")
+        def on_request_failed(request) -> None:
+            if "/services/bulk-check" in request.url:
+                request_failures.append(request.failure or "request failed")
+
+        def on_page_error(error) -> None:
+            page_errors.append(str(error).splitlines()[0][:200])
 
         page.on("response", on_response)
+        page.on("requestfailed", on_request_failed)
+        page.on("pageerror", on_page_error)
 
         # Main input can be a textarea first, then token input in some UI states.
         page.wait_for_timeout(1500)
@@ -292,17 +329,6 @@ def scrape_batch_statuses(
         last_change = time.time()
         last_report = 0.0
         while time.time() < deadline:
-            resolved = sum(1 for d in expected if resolve_status(d, api_out) is not None)
-            if resolved >= len(expected):
-                break
-            if resolved != last_count:
-                last_count, last_change = resolved, time.time()
-            elif resolved > 0 and time.time() - last_change > 25:
-                break
-            if time.time() - last_report >= 10:
-                print(f"  Instant results received: {resolved}/{len(expected)}", flush=True)
-                last_report = time.time()
-
             # Fallback: parse visible table rows if API responses were not captured.
             rows = page.evaluate(
                 """
@@ -322,26 +348,34 @@ def scrape_batch_statuses(
                 }
                 """
             )
+            dom_row_count = len(rows)
 
             out.clear()
             for row in rows:
                 domain = normalize_domain(row.get("domain", ""))
                 action_text = (row.get("actionText") or "").lower()
-                ext_text = row.get("extText") or ""
+                out[domain] = ("unknown", f"unconfirmed DOM action: {action_text}")
 
-                if "continue" in action_text:
-                    out[domain] = ("available", ext_text or "Continue")
-                elif "lookup" in action_text:
-                    out[domain] = ("taken", ext_text or "Lookup")
-                else:
-                    out[domain] = ("unknown", f"action: {row.get('actionText', '')}")
+            if blocked_checks:
+                break
+            merged_confirmed = {k: v for k, v in out.items() if v[0] != "unknown"}
+            resolved = sum(1 for d in expected if resolve_status(d, merged_confirmed) is not None)
+            if resolved >= len(expected):
+                break
+            if resolved != last_count:
+                last_count, last_change = resolved, time.time()
+            elif resolved > 0 and time.time() - last_change > 25:
+                break
+            if time.time() - last_report >= 10:
+                print(
+                    f"  Instant results matched: {resolved}/{len(expected)} "
+                    f"(bulk API items={api_item_count}, domain keys={len(api_domain_keys)}, "
+                    f"check HTTP={check_statuses or 'pending'}, DOM rows={dom_row_count})",
+                    flush=True,
+                )
+                last_report = time.time()
 
             time.sleep(1.0)
-
-        # API results take precedence over table-scraped ones.
-        merged = {k: v for k, v in out.items() if v[0] != "unknown"}
-        merged.update(api_out)
-        out = merged
 
         browser.close()
         if temp_csv_path:
@@ -350,10 +384,27 @@ def scrape_batch_statuses(
             except Exception:
                 pass
 
+    if blocked_checks:
+        raise InstantAccessError(blocked_checks[0])
+
     final: dict[str, tuple[str, str]] = {}
+    diagnostics = (
+        f"bulk-check HTTP={api_statuses or 'none'}; API items={api_item_count}; "
+        f"API domain keys={len(api_domain_keys)}; check HTTP={check_statuses or 'none'}; "
+        f"DOM rows={dom_row_count}; navigation HTTP="
+        f"{getattr(navigation_response, 'status', 'none')}"
+    )
+    if api_sample_fields:
+        diagnostics += f"; API item fields={api_sample_fields}"
+    if api_parse_errors:
+        diagnostics += f"; API parse issue={api_parse_errors[0]}"
+    if request_failures:
+        diagnostics += f"; request failure={request_failures[0]}"
+    if page_errors:
+        diagnostics += f"; page error={page_errors[0]}"
     for d in domains:
         key = normalize_domain(d)
-        final[key] = resolve_status(key, out) or ("unknown", "not found in bulk results")
+        final[key] = resolve_status(key, out) or ("unknown", f"not found in bulk results; {diagnostics}")
 
     return final
 

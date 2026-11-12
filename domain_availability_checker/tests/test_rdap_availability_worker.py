@@ -1,4 +1,6 @@
 import unittest
+from collections import Counter
+from queue import Queue
 from unittest.mock import Mock, patch
 
 from domain_availability_checker import rdap_availability_worker as worker
@@ -48,6 +50,40 @@ class RdapAvailabilityWorkerTests(unittest.TestCase):
         limiter.get.return_value = response
 
         self.assertEqual(worker.classify_domain("registered.com", {"com": ("https://rdap.example",)}, limiter), ("busy", "classified"))
+
+    def test_http_429_is_not_retried_for_each_domain(self):
+        response = Mock(status_code=429)
+        limiter = Mock()
+        limiter.get.return_value = response
+
+        result = worker.classify_domain("limited.com", {"com": ("https://rdap.example",)}, limiter)
+
+        self.assertEqual(result, ("need to check", "http_429"))
+        limiter.get.assert_called_once()
+
+    def test_access_block_stops_the_registry_group(self):
+        response = Mock(status_code=403)
+        limiter = Mock()
+        limiter.get.return_value = response
+        results = Queue()
+
+        worker.check_registry_group(
+            ["one.com", "two.com"],
+            {"com": ("https://rdap.example",)},
+            limiter,
+            results,
+        )
+
+        self.assertEqual(limiter.get.call_count, 1)
+        self.assertEqual(results.get_nowait(), ("one.com", "need to check", "http_403"))
+        self.assertEqual(results.get_nowait(), ("two.com", "need to check", "registry_unavailable"))
+
+    def test_stops_before_writing_when_initial_results_are_all_access_blocked(self):
+        counts = Counter({"http_403": 1, "registry_unavailable": 9, "need to check": 10})
+
+        self.assertTrue(worker.should_stop_for_access_blocks(10, counts))
+        counts["busy"] = 1
+        self.assertFalse(worker.should_stop_for_access_blocks(10, counts))
 
     def test_http_404_is_free_when_optional_json_body_is_absent(self):
         valid_404 = Mock(status_code=404)
