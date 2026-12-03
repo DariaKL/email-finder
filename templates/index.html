@@ -112,29 +112,7 @@ tr:hover { background:#f8f9fa; }
             </section>
             <section class="status-checker">
                 <div class="status-checker-head">
-                    <h2>2. Netim Search</h2>
-                    <span class="status-label stopped" id="domainStatusLabel-netim">Idle</span>
-                </div>
-                <div class="controls">
-                    <button class="btn btn-start" id="domainStatusStart-netim" onclick="startDomainStatus('netim')">▶ Запустити Netim</button>
-                    <button class="btn btn-stop" id="domainStatusStop-netim" onclick="stopDomainStatus('netim')" disabled>■ Зупинити</button>
-                </div>
-                <div class="log-panel" id="domainStatusLog-netim" aria-live="polite">Очікує запуску</div>
-            </section>
-            <section class="status-checker">
-                <div class="status-checker-head">
-                    <h2>3. Netim Search · RDAP need to check or blank</h2>
-                    <span class="status-label stopped" id="domainStatusLabel-netim_rdap">Idle</span>
-                </div>
-                <div class="controls">
-                    <button class="btn btn-start" id="domainStatusStart-netim_rdap" onclick="startDomainStatus('netim_rdap')">▶ Перевірити через Netim</button>
-                    <button class="btn btn-stop" id="domainStatusStop-netim_rdap" onclick="stopDomainStatus('netim_rdap')" disabled>■ Зупинити</button>
-                </div>
-                <div class="log-panel" id="domainStatusLog-netim_rdap" aria-live="polite">Очікує запуску</div>
-            </section>
-            <section class="status-checker">
-                <div class="status-checker-head">
-                    <h2>4. RDAP Search</h2>
+                    <h2>2. RDAP Search</h2>
                     <span class="status-label stopped" id="domainStatusLabel-rdap">Idle</span>
                 </div>
                 <div class="controls">
@@ -200,7 +178,7 @@ function switchTab(name) {
     document.getElementById('emailGlobalControls').style.display = name === 'domain-status' ? 'none' : '';
 }
 
-const domainStatusModes = ['instant', 'netim', 'netim_rdap', 'rdap'];
+const domainStatusModes = ['instant', 'rdap'];
 const domainStatusClient = Object.fromEntries(domainStatusModes.map(mode => [mode, 'idle']));
 const rdapRecheckExisting = document.getElementById('domainStatusRdapRecheck');
 const rdapRecheckNeedToCheck = document.getElementById('domainStatusRdapRecheckNeedToCheck');
