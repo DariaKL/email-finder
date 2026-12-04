@@ -18,6 +18,8 @@ from collections import deque
 from pathlib import Path
 import requests as http_requests
 from flask import Flask, render_template, request, Response, jsonify, stream_with_context
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
+import drop_status_web as drop_status_app
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -526,6 +528,13 @@ def stats(table_name):
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+# Mount the protected Ahrefs/Wayback app without changing existing Email Finder routes.
+app.wsgi_app = DispatcherMiddleware(
+    app.wsgi_app,
+    {"/drop-status": drop_status_app.app},
+)
 
 
 # ── CLEANUP old tasks ───────────────────────────────────────

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Drop Status | Ahrefs → Airtable</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='drop_status.css') }}">
+  <script src="{{ url_for('static', filename='drop_status.js') }}" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Drop Status home">
+      <span class="brand-mark" aria-hidden="true">D</span>
+      <span>DROP<span class="brand-light">STATUS</span></span>
+    </a>
+    <div class="topbar-meta">
+      <span class="topbar-label">DOMAIN HISTORY</span>
+      <span class="topbar-flow"><span>AHREFS + WAYBACK</span><span class="flow-arrow" aria-hidden="true">→</span><span>AIRTABLE</span></span>
+    </div>
+    <div class="connection" id="connection-state"><span class="connection-dot"></span><span>Перевірка</span></div>
+  </header>
+
+  <main class="layout">
+    <section class="intro" aria-labelledby="page-title">
+      <p class="eyebrow"><span class="eyebrow-line"></span>SEO DATA OPERATIONS / 01</p>
+      <h1 id="page-title">Оновлення<br><em>метрик доменів</em></h1>
+      <p class="intro-copy">Перевіряє домени зі статусом Netim available і порожнім Status. Окремі запуски оновлюють три показники Ahrefs або лише перший і останній роки архівних HTML-знімків у Wayback.</p>
+      <div class="source-line"><span class="source-symbol">A</span><span>Drop Status</span><span class="source-divider">/</span><span>Ahrefs Site Explorer</span><span class="source-divider">+</span><span>Wayback CDX</span></div>
+    </section>
+
+    <section class="run-panel" aria-labelledby="run-title">
+      <div class="panel-heading">
+        <div>
+          <p class="eyebrow">НОВИЙ ЗАПУСК</p>
+          <h2 id="run-title">Параметри</h2>
+        </div>
+        <span class="run-number">01</span>
+      </div>
+
+      <div class="credentials" aria-label="Статус підключень">
+        <div class="credential-row" data-config="airtable"><span class="credential-name">Airtable</span><span class="credential-state">Перевірка…</span></div>
+        <div class="credential-row" data-config="ahrefs"><span class="credential-name">Ahrefs API</span><span class="credential-state">Перевірка…</span></div>
+        <div class="credential-row" data-config="access_password"><span class="credential-name">Захист доступу</span><span class="credential-state">Перевірка…</span></div>
+      </div>
+
+      <form id="run-form">
+        <label class="field-label" for="max-domains">Доменів за запуск <span>до {{ max_domains }}</span></label>
+        <div class="number-wrap">
+          <input id="max-domains" name="max_domains" type="number" min="1" max="{{ max_domains }}" value="25" required>
+          <span class="number-suffix">ДОМЕНІВ</span>
+        </div>
+
+        <div class="form-actions">
+          <button class="button button-ahrefs" id="ahrefs-button" type="button"><span class="button-icon" aria-hidden="true">↗</span><span>Показники Ahrefs</span></button>
+          <button class="button button-primary" id="wayback-button" type="button"><span class="button-icon" aria-hidden="true">↗</span><span>WAYBACK CHECKS</span></button>
+          <button class="button button-stop" id="stop-button" type="button" disabled><span class="button-icon" aria-hidden="true">■</span><span>Зупинити</span></button>
+        </div>
+      </form>
+      <p class="safety-note"><span aria-hidden="true">i</span> Wayback сканує HTML-знімки: THEMES* оцінює послідовні періоди homepage за casino/adult/sex-термінами; CASINO / ADULT / SEX підсумовує знайдене в архіві.</p>
+    </section>
+
+    <section class="activity" aria-labelledby="activity-title">
+      <div class="activity-heading">
+        <div>
+          <p class="eyebrow">ПРОЦЕС / РЕЗУЛЬТАТИ</p>
+          <h2 id="activity-title">Активність</h2>
+        </div>
+        <span class="status-pill" id="run-status"><span class="status-pill-dot"></span><span>Очікування</span></span>
+      </div>
+
+      <div class="progress-block">
+        <div class="progress-labels"><span id="progress-caption">Готово до запуску</span><span class="progress-count" id="progress-count">0 / 0</span></div>
+        <div class="progress-track" role="progressbar" aria-label="Прогрес запуску" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="progress-fill"></span></div>
+        <div class="stat-strip">
+          <div><span class="stat-label">ОНОВЛЕНО</span><strong id="stat-updated">0</strong></div>
+          <div><span class="stat-label">ПОМИЛКИ</span><strong id="stat-errors">0</strong></div>
+          <div><span class="stat-label">РЕЖИМ</span><strong id="stat-mode">ЗАПИС</strong></div>
+        </div>
+      </div>
+
+      <div class="results-wrap">
+        <table class="results-table">
+          <thead><tr><th>ДОМЕН</th><th>LINKS 1K+</th><th>WAYBACK YEARS</th><th>THEMES*</th><th>CASINO / ADULT / SEX</th><th>ARCHIVE</th><th>RUN</th></tr></thead>
+          <tbody id="results-body"><tr class="empty-row"><td colspan="7">Результати з’являться після запуску.</td></tr></tbody>
+        </table>
+      </div>
+      <div class="activity-log" id="activity-log" aria-live="polite" aria-label="Журнал запуску"><p class="log-empty">Журнал очікує на запуск.</p></div>
+    </section>
+
+    <footer class="page-footer"><span>THEMES* рахує повторне повернення до теми як новий період; неповне сканування позначається Partial.</span><span>Ключі зберігаються лише на сервері</span></footer>
+  </main>
+</body>
+</html>

@@ -10,3 +10,9 @@ services:
         sync: false
       - key: AIRTABLE_TOKEN
         sync: false
+      - key: AHREFS_API_KEY
+        sync: false
+      - key: DROP_STATUS_USERNAME
+        sync: false
+      - key: DROP_STATUS_PASSWORD
+        sync: false

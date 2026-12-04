@@ -9,8 +9,9 @@ RUN apt-get update \
      && rm -rf /var/lib/apt/lists/*
 RUN python -m playwright install --with-deps chromium
 
-COPY email_finder.py web_app.py ./
+COPY email_finder.py web_app.py drop_status_web.py ./
 COPY templates/ templates/
+COPY drop_status_static/ drop_status_static/
 COPY domain_availability_checker/airtable_donor_status.py domain_availability_checker/instant_bulk_to_sheets.py domain_availability_checker/netim_bulk_to_sheets.py domain_availability_checker/rdap_availability_worker.py ./domain_availability_checker/
 
 EXPOSE 10000
