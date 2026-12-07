@@ -6,3 +6,4 @@ gspread==6.*
 playwright==1.*
 pyairtable==3.*
 tldextract>=5,<6
+pyvirtualdisplay>=3,<4

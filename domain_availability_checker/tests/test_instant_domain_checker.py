@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -24,6 +25,24 @@ class InstantDomainCheckerTests(unittest.TestCase):
             self.assertFalse(donor_status.configured_instant_headless())
         with patch.dict(os.environ, {"INSTANT_HEADLESS": "true"}):
             self.assertTrue(donor_status.configured_instant_headless())
+
+    def test_virtual_display_is_skipped_for_headless_and_windows(self):
+        self.assertIsInstance(instant_bulk.instant_display_context(True), nullcontext)
+        with patch.object(instant_bulk.os, "name", "nt"):
+            self.assertIsInstance(instant_bulk.instant_display_context(False), nullcontext)
+
+    def test_virtual_display_is_created_for_headful_linux(self):
+        display = Mock()
+        pyvirtualdisplay = Mock(Display=Mock(return_value=display))
+        with (
+            patch.object(instant_bulk.os, "name", "posix"),
+            patch.dict(os.environ, {"DISPLAY": ""}),
+            patch.dict(sys.modules, {"pyvirtualdisplay": pyvirtualdisplay}),
+        ):
+            context = instant_bulk.instant_display_context(False)
+
+        self.assertIs(context, display)
+        pyvirtualdisplay.Display.assert_called_once_with(visible=False, size=(1280, 1024))
 
     def test_instant_storage_state_path_uses_configured_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -16,7 +16,7 @@ COPY domain_availability_checker/airtable_donor_status.py domain_availability_ch
 
 EXPOSE 10000
 
-CMD ["xvfb-run", "-a", "gunicorn", "web_app:app", \
+CMD ["gunicorn", "web_app:app", \
      "--bind", "0.0.0.0:10000", \
      "--workers", "1", \
      "--threads", "8", \

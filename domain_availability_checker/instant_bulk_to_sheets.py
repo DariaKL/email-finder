@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 import tempfile
@@ -59,6 +60,14 @@ def instant_storage_state_path() -> Path | None:
     if configured_path:
         raise FileNotFoundError(f"Instant storage state file not found: {state_path}")
     return None
+
+
+def instant_display_context(headless: bool):
+    if headless or os.name == "nt" or os.environ.get("DISPLAY"):
+        return nullcontext()
+    from pyvirtualdisplay import Display
+
+    return Display(visible=False, size=(1280, 1024))
 
 
 @dataclass(slots=True)
@@ -227,7 +236,7 @@ def scrape_batch_statuses(
     expected = {normalize_domain(d) for d in domains}
     storage_state_path = instant_storage_state_path()
 
-    with sync_playwright() as p:
+    with instant_display_context(headless), sync_playwright() as p:
         browser = p.chromium.launch(headless=headless, slow_mo=slow_mo_ms)
         if storage_state_path:
             print("  Using saved Instant browser session.", flush=True)
