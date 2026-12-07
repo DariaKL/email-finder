@@ -1,4 +1,6 @@
 (() => {
+  const appBase = document.querySelector('meta[name="drop-status-base"]')?.content || "";
+  const apiUrl = (path) => `${appBase}${path}`;
   const form = document.querySelector("#run-form");
   const limitInput = document.querySelector("#max-domains");
   const ahrefsButton = document.querySelector("#ahrefs-button");
@@ -48,7 +50,7 @@
 
   async function checkHealth() {
     try {
-      const response = await fetch("/api/health", { headers: { Accept: "application/json" } });
+      const response = await fetch(apiUrl("/api/health"), { headers: { Accept: "application/json" } });
       if (!response.ok) throw new Error(response.status === 503 ? "Не налаштований захист віддаленого доступу" : `HTTP ${response.status}`);
       const data = await response.json();
       setCredential("airtable", data.configured.airtable);
@@ -136,7 +138,7 @@
   }
 
   function subscribe(taskId) {
-    eventSource = new EventSource(`/api/events/${encodeURIComponent(taskId)}`);
+    eventSource = new EventSource(apiUrl(`/api/events/${encodeURIComponent(taskId)}`));
     eventSource.addEventListener("log", (event) => {
       const data = JSON.parse(event.data);
       log(data.message || "");
@@ -189,7 +191,7 @@
     setStatus("running", "Запуск");
 
     try {
-      const response = await fetch("/api/run", {
+      const response = await fetch(apiUrl("/api/run"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ max_domains: maxDomains, apply, scope }),
@@ -215,7 +217,7 @@
     if (!activeTaskId) return;
     stopButton.disabled = true;
     try {
-      await fetch(`/api/stop/${encodeURIComponent(activeTaskId)}`, { method: "POST" });
+      await fetch(apiUrl(`/api/stop/${encodeURIComponent(activeTaskId)}`), { method: "POST" });
       log("Запит на зупинку надіслано.");
     } catch (error) {
       log(`Не вдалося зупинити: ${error.message}`);
