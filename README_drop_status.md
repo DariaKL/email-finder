@@ -43,9 +43,10 @@ this file, source control, or chat.
   status and evidence fields. It does not call Ahrefs.
 - Both run buttons write results to Airtable after a confirmation. There is no
   preview mode in the web interface.
-- Only records with `Netim` set to `available`, blank `Status`, and at least
-  one blank target field are read. Wayback records with `Wayback Status` set to
-  `Partial` are also retried, and their Wayback metrics are refreshed.
+- Only records with `instantdomainsearch.com` set to `available`, blank `Status`,
+  and at least one blank target field are read. Wayback records with
+  `Wayback Status` set to `Partial` are also retried, and their Wayback metrics
+  are refreshed.
   Other existing values, including numeric zeroes, are preserved.
 - `Backlinks 1k+` stores active referring domains with traffic of at least
   1,000, with one result per domain and no first-seen date restriction.

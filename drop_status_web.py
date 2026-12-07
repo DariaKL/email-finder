@@ -31,6 +31,7 @@ WAYBACK_MAX_CDX_ROWS = 150_000
 WAYBACK_MAX_OTHER_SNAPSHOTS = 50
 WAYBACK_FETCH_WORKERS = 4
 BACKLINKS_1K_FIELD = "Backlinks 1k+"
+INSTANT_STATUS_FIELD = "instantdomainsearch.com"
 STATUS_FIELD = "Status"
 WAYBACK_FIRST_YEAR_FIELD = "Wayback First Year"
 WAYBACK_LAST_YEAR_FIELD = "Wayback Last Year"
@@ -235,12 +236,12 @@ def fetch_pending_records(session: requests.Session, limit: int, scope: str) -> 
     def query(metric_fields: tuple[str, ...], retry_partial_wayback: bool = False) -> list[dict]:
         blank_metrics = ",".join(f"LEN({{{field}}}&'')=0" for field in metric_fields)
         metric_filter = f"OR({blank_metrics},{{{WAYBACK_STATUS_FIELD}}}='Partial')" if retry_partial_wayback else f"OR({blank_metrics})"
-        formula = f"AND({{Domain}}!='',LOWER({{Netim}}&'')='available',LEN({{{STATUS_FIELD}}}&'')=0,{metric_filter})"
+        formula = f"AND({{Domain}}!='',LOWER({{{INSTANT_STATUS_FIELD}}}&'')='available',LEN({{{STATUS_FIELD}}}&'')=0,{metric_filter})"
         params = [
             ("pageSize", "100"),
             ("filterByFormula", formula),
             ("fields[]", "Domain"),
-            ("fields[]", "Netim"),
+            ("fields[]", INSTANT_STATUS_FIELD),
             ("fields[]", STATUS_FIELD),
         ]
         params.extend(("fields[]", field) for field in metric_fields)
@@ -763,7 +764,7 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
 
         if not records:
             task["status"] = "done"
-            add_event(task, "log", {"message": f"No records with blank {scope_label} fields and Netim=available were found."})
+            add_event(task, "log", {"message": f"No records with blank {scope_label} fields and instantdomainsearch.com=available were found."})
             return
 
         task["status"] = "running"
@@ -779,9 +780,9 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
             result = {"domain": domain, "metrics": metrics}
             issues = []
 
-            if str(fields.get("Netim") or "").strip().casefold() != "available":
+            if str(fields.get(INSTANT_STATUS_FIELD) or "").strip().casefold() != "available":
                 result["metrics"] = {}
-                issues.append("Skipped because Netim status is not available")
+                issues.append("Skipped because instantdomainsearch.com status is not available")
             elif not is_blank(fields.get(STATUS_FIELD)):
                 result["metrics"] = {}
                 issues.append("Skipped because Status is not blank")
