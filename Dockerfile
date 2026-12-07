@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 RUN apt-get update \
-     && apt-get install -y --no-install-recommends libatomic1 \
+     && apt-get install -y --no-install-recommends libatomic1 xvfb \
      && rm -rf /var/lib/apt/lists/*
 RUN python -m playwright install --with-deps chromium
 
@@ -16,7 +16,7 @@ COPY domain_availability_checker/airtable_donor_status.py domain_availability_ch
 
 EXPOSE 10000
 
-CMD ["gunicorn", "web_app:app", \
+CMD ["xvfb-run", "-a", "gunicorn", "web_app:app", \
      "--bind", "0.0.0.0:10000", \
      "--workers", "1", \
      "--threads", "8", \

@@ -9,6 +9,7 @@ Status mapping from Instant Bulk results:
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -44,6 +45,20 @@ SETTINGS = {
 
 class InstantAccessError(RuntimeError):
     pass
+
+
+def instant_storage_state_path() -> Path | None:
+    configured_path = os.environ.get("INSTANT_STORAGE_STATE_PATH", "").strip()
+    state_path = (
+        Path(configured_path).expanduser()
+        if configured_path
+        else Path.home() / ".instant-auth-state.json"
+    )
+    if state_path.is_file():
+        return state_path
+    if configured_path:
+        raise FileNotFoundError(f"Instant storage state file not found: {state_path}")
+    return None
 
 
 @dataclass(slots=True)
@@ -210,10 +225,18 @@ def scrape_batch_statuses(
     joined = "\n".join(domains)
     out: dict[str, tuple[str, str]] = {}
     expected = {normalize_domain(d) for d in domains}
+    storage_state_path = instant_storage_state_path()
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=headless, slow_mo=slow_mo_ms)
-        page = browser.new_page()
+        if storage_state_path:
+            print("  Using saved Instant browser session.", flush=True)
+        else:
+            print("  No saved Instant browser session; launching without login.", flush=True)
+        context = browser.new_context(
+            storage_state=str(storage_state_path) if storage_state_path else None
+        )
+        page = context.new_page()
         navigation_response = page.goto(
             "https://instantdomainsearch.com/bulk-domain-search",
             wait_until="domcontentloaded",
@@ -340,9 +363,9 @@ def scrape_batch_statuses(
                                         if (tds.length < 2) continue;
                                         const domainText = (tds[0].innerText || '').split('\\n')[0].trim().toLowerCase();
                     if (!domainText || !domainText.includes('.')) continue;
-                                        const extText = tds.length >= 3 ? (tds[2].innerText || '').trim() : '';
+                                        const statusText = tds.length >= 3 ? (tds[2].innerText || '').trim() : '';
                                         const actionText = (tds[tds.length - 1].innerText || '').trim();
-                    result.push({ domain: domainText, extText, actionText });
+                    result.push({ domain: domainText, statusText, actionText });
                   }
                   return result;
                 }
@@ -353,8 +376,15 @@ def scrape_batch_statuses(
             out.clear()
             for row in rows:
                 domain = normalize_domain(row.get("domain", ""))
+                status_text = (row.get("statusText") or "").strip()
                 action_text = (row.get("actionText") or "").lower()
-                out[domain] = ("unknown", f"unconfirmed DOM action: {action_text}")
+                normalized_status = status_text.lower()
+                if re.search(r"\b(taken|unavailable)\b|\bnot available\b", normalized_status):
+                    out[domain] = ("taken", status_text)
+                elif re.search(r"\bavailable\b", normalized_status):
+                    out[domain] = ("available", status_text)
+                else:
+                    out[domain] = ("unknown", f"unconfirmed DOM status: {status_text}; action: {action_text}")
 
             if blocked_checks:
                 break

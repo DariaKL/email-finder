@@ -6,6 +6,10 @@ services:
     envVars:
       - key: PORT
         value: "10000"
+      - key: INSTANT_BATCH_SIZE
+        value: "5000"
+      - key: INSTANT_HEADLESS
+        value: "false"
       - key: AIRTABLE_BASE
         sync: false
       - key: AIRTABLE_TOKEN

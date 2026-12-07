@@ -8,9 +8,10 @@ import os
 import time
 from pathlib import Path
 
+import requests
 from pyairtable import Api
-from requests.exceptions import HTTPError
 from playwright.sync_api import sync_playwright
+import tldextract
 
 from instant_bulk_to_sheets import InstantAccessError, scrape_batch_statuses as scrape_instant_batch
 from netim_bulk_to_sheets import (
@@ -22,6 +23,9 @@ from netim_bulk_to_sheets import (
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_FILES = (BASE_DIR.parent / ".env", BASE_DIR / ".env")
+INSTANT_MCP_URL = "https://mcp.instantdomainsearch.com/mcp"
+INSTANT_MCP_PROTOCOL_VERSION = "2025-03-26"
+PUBLIC_SUFFIX_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=())
 SETTINGS = {
     "base_id": "appwWjm2yYVF7zCUV",
     "table_id": "tblR1iWy4L0uIqREg",
@@ -43,6 +47,35 @@ SETTINGS = {
 
 class InstantNoResultsError(RuntimeError):
     pass
+
+
+def validate_instant_batch_size(size: int) -> int:
+    if not 1 <= size <= 5000:
+        raise ValueError("INSTANT_BATCH_SIZE must be an integer from 1 to 5000")
+    return size
+
+
+def configured_instant_batch_size() -> int:
+    raw_value = os.environ.get("INSTANT_BATCH_SIZE")
+    if raw_value is None:
+        return validate_instant_batch_size(SETTINGS["instant_batch_size"])
+    try:
+        size = int(raw_value)
+    except ValueError as error:
+        raise ValueError("INSTANT_BATCH_SIZE must be an integer from 1 to 5000") from error
+    return validate_instant_batch_size(size)
+
+
+def configured_instant_headless() -> bool:
+    raw_value = os.environ.get("INSTANT_HEADLESS")
+    if raw_value is None:
+        return bool(SETTINGS["headless"])
+    normalized = raw_value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError("INSTANT_HEADLESS must be a boolean value")
 
 
 def load_local_env() -> None:
@@ -71,35 +104,10 @@ def chunks(items: list, size: int) -> list[list]:
     return [items[index : index + size] for index in range(0, len(items), size)]
 
 
-def update_airtable(table, updates: list[dict]) -> int:
-    written = 0
+def update_airtable(table, updates: list[dict]) -> None:
     for batch in chunks(updates, 10):
-        pending = batch
-        while pending:
-            try:
-                table.batch_update(pending, typecast=True)
-            except HTTPError as error:
-                response = error.response
-                if getattr(response, "status_code", None) != 422:
-                    raise
-                try:
-                    error_info = response.json().get("error", {})
-                except (AttributeError, ValueError):
-                    raise
-                if error_info.get("type") != "ROW_DOES_NOT_EXIST":
-                    raise
-                message = str(error_info.get("message", ""))
-                missing_ids = [update["id"] for update in pending if update["id"] in message]
-                if len(missing_ids) != 1:
-                    raise
-                missing_id = missing_ids[0]
-                print(f"  Skipping missing Airtable record {missing_id} and retrying the rest of the batch.", flush=True)
-                pending = [update for update in pending if update["id"] != missing_id]
-                continue
-            written += len(pending)
-            time.sleep(0.22)
-            break
-    return written
+        table.batch_update(batch, typecast=True)
+        time.sleep(0.22)
 
 
 def save_statuses(table, records: list[dict], field_name: str, statuses: dict[str, str]) -> int:
@@ -109,7 +117,8 @@ def save_statuses(table, records: list[dict], field_name: str, statuses: dict[st
         status = statuses.get(domain)
         if status:
             updates.append({"id": record["id"], "fields": {field_name: status}})
-    return update_airtable(table, updates)
+    update_airtable(table, updates)
+    return len(updates)
 
 
 def save_prices(table, records: list[dict], prices: dict[str, float]) -> int:
@@ -120,7 +129,8 @@ def save_prices(table, records: list[dict], prices: dict[str, float]) -> int:
         domain = normalize_domain(fields.get(SETTINGS["field_domain"]))
         if not str(fields.get(price_field, "") or "").strip() and domain in prices:
             updates.append({"id": record["id"], "fields": {price_field: prices[domain]}})
-    return update_airtable(table, updates)
+    update_airtable(table, updates)
+    return len(updates)
 
 
 def select_netim_records(records: list[dict], mode: str) -> list[dict]:
@@ -133,7 +143,6 @@ def select_netim_records(records: list[dict], mode: str) -> list[dict]:
             if normalize_domain(record.get("fields", {}).get(domain_field))
             and str(record.get("fields", {}).get(SETTINGS["field_rdap"], "")).strip().lower()
             == "need to check"
-            and not str(record.get("fields", {}).get(netim_field, "") or "").strip()
         ]
     return [
         record
@@ -150,12 +159,111 @@ def is_auth_error(error: Exception) -> bool:
     return getattr(response, "status_code", None) in {401, 403}
 
 
+def registrable_domain(domain: str) -> str:
+    extracted = PUBLIC_SUFFIX_EXTRACTOR(domain)
+    if extracted.domain and extracted.suffix:
+        return f"{extracted.domain}.{extracted.suffix}"
+    return ""
+
+
+def check_instant_via_mcp(domains: list[str]) -> tuple[dict[str, str], set[str]]:
+    root_to_domains: dict[str, list[str]] = {}
+    for domain in domains:
+        root = registrable_domain(domain)
+        if root:
+            root_to_domains.setdefault(root, []).append(domain)
+    root_domains = list(root_to_domains)
+    root_statuses: dict[str, str] = {}
+    snapshot_dates: set[str] = set()
+    if not root_domains:
+        return {}, snapshot_dates
+
+    with requests.Session() as session:
+        initialize = session.post(
+            INSTANT_MCP_URL,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": INSTANT_MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "email-finder", "version": "1.0.0"},
+                },
+            },
+            headers={"Accept": "application/json, text/event-stream"},
+            timeout=30,
+        )
+        initialize.raise_for_status()
+        session_id = initialize.headers.get("Mcp-Session-Id")
+        if not session_id:
+            raise RuntimeError("Instant MCP did not return a session ID.")
+
+        headers = {
+            "Accept": "application/json, text/event-stream",
+            "Mcp-Session-Id": session_id,
+            "MCP-Protocol-Version": INSTANT_MCP_PROTOCOL_VERSION,
+        }
+        initialized = session.post(
+            INSTANT_MCP_URL,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            headers=headers,
+            timeout=30,
+        )
+        initialized.raise_for_status()
+
+        for request_id, domain_batch in enumerate(chunks(root_domains, 50), start=2):
+            response = session.post(
+                INSTANT_MCP_URL,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "check_domain_availability",
+                        "arguments": {"domains": domain_batch},
+                    },
+                },
+                headers=headers,
+                timeout=60,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            result = payload.get("result", {})
+            if result.get("isError"):
+                raise RuntimeError(f"Instant MCP rejected the request: {result.get('content')}")
+            content = result.get("structuredContent")
+            if not isinstance(content, dict):
+                raise RuntimeError("Instant MCP returned no structured results.")
+            for item in content.get("results", []):
+                if not isinstance(item, dict):
+                    continue
+                domain = normalize_domain(f"{item.get('label', '')}.{item.get('tld', '')}")
+                registered = item.get("isRegistered")
+                if registered is True:
+                    root_statuses[domain] = "taken"
+                elif registered is False:
+                    root_statuses[domain] = "available"
+                snapshot_date = item.get("isRegisteredAsOf")
+                if isinstance(snapshot_date, str) and snapshot_date:
+                    snapshot_dates.add(snapshot_date)
+
+    statuses: dict[str, str] = {}
+    for root, original_domains in root_to_domains.items():
+        root_status = root_statuses.get(root)
+        if root_status == "taken":
+            statuses.update({domain: "taken" for domain in original_domains})
+        elif root_status == "available" and root in original_domains:
+            statuses[root] = "available"
+    return statuses, snapshot_dates
+
+
 def check_instant(domains: list[str]) -> dict[str, str] | None:
     for attempt in range(1, SETTINGS["max_batch_attempts"] + 1):
         try:
             results = scrape_instant_batch(
                 domains,
-                headless=SETTINGS["headless"],
+                headless=configured_instant_headless(),
                 slow_mo_ms=0,
                 wait_timeout_sec=SETTINGS["instant_timeout_sec"],
             )
@@ -165,14 +273,26 @@ def check_instant(domains: list[str]) -> dict[str, str] | None:
                 if status in {"available", "taken"}
             }
             if not confirmed:
-                diagnostics = next(
-                    (details for _status, details in results.values() if details),
-                    "no API or visible results matched the submitted domains",
-                )
-                raise RuntimeError(f"Instant returned no confirmed statuses ({diagnostics})")
+                raise RuntimeError("Instant returned no confirmed statuses.")
             return confirmed
         except InstantAccessError as error:
-            print(f"  Instant access blocked ({error}); stopping without retrying.", flush=True)
+            print(f"  Instant website blocked ({error}); switching to official MCP index.", flush=True)
+            try:
+                statuses, snapshot_dates = check_instant_via_mcp(domains)
+                date_label = ", ".join(sorted(snapshot_dates)) or "date unavailable"
+                valid_domain_count = sum(bool(registrable_domain(domain)) for domain in domains)
+                print(
+                    f"  Instant MCP returned {len(statuses)}/{valid_domain_count} valid-domain statuses; "
+                    f"skipped {len(domains) - valid_domain_count} malformed entries "
+                    f"({date_label}; not live).",
+                    flush=True,
+                )
+                return statuses or None
+            except Exception as mcp_error:
+                print(f"  Instant MCP fallback failed: {mcp_error}", flush=True)
+                return None
+        except FileNotFoundError as error:
+            print(f"  Instant auth state file unavailable ({error}); stopping without retrying.", flush=True)
             return None
         except Exception as error:
             print(f"  Instant attempt {attempt}/{SETTINGS['max_batch_attempts']} failed: {error}", flush=True)
@@ -220,7 +340,79 @@ def check_netim_batch(
     return None
 
 
+def instant_record_pages(table):
+    domain_field = SETTINGS["field_domain"]
+    instant_field = SETTINGS["field_instant"]
+    formula = f"AND({{{domain_field}}}!='',{{{instant_field}}}=BLANK())"
+    return table.iterate(
+        page_size=100,
+        fields=[domain_field, instant_field],
+        formula=formula,
+    )
+
+
+def process_instant_table(table) -> None:
+    domain_field = SETTINGS["field_domain"]
+    instant_field = SETTINGS["field_instant"]
+    batch_size = configured_instant_batch_size()
+    batch: list[dict] = []
+    batch_index = 0
+    loaded = 0
+    wait_before_next_batch = False
+    print("Loading Airtable records with blank Instant status...", flush=True)
+
+    for page_number, page in enumerate(instant_record_pages(table), start=1):
+        loaded += len(page)
+        if page_number == 1 or page_number % 10 == 0:
+            print(f"Loaded {loaded} Instant-eligible records from Airtable...", flush=True)
+        for record in page:
+            if not normalize_domain(record.get("fields", {}).get(domain_field)):
+                continue
+            if str(record.get("fields", {}).get(instant_field, "") or "").strip():
+                continue
+            if wait_before_next_batch:
+                time.sleep(SETTINGS["pause_between_batches_sec"])
+                wait_before_next_batch = False
+            batch.append(record)
+            if len(batch) < batch_size:
+                continue
+
+            batch_index += 1
+            domains = [normalize_domain(item["fields"][domain_field]) for item in batch]
+            print(f"Instant batch {batch_index}: {len(batch)} donors", flush=True)
+            statuses = check_instant(domains)
+            if not statuses:
+                print("No confirmed Instant results; leaving this batch blank and stopping.", flush=True)
+                raise InstantNoResultsError(
+                    "Instant returned no confirmed results. Check Instant access before retrying."
+                )
+            written = save_statuses(table, batch, instant_field, statuses)
+            print(f"  Wrote {written} Instant statuses.", flush=True)
+            batch.clear()
+            wait_before_next_batch = True
+
+    if batch:
+        batch_index += 1
+        domains = [normalize_domain(item["fields"][domain_field]) for item in batch]
+        print(f"Instant batch {batch_index}: {len(batch)} donors", flush=True)
+        statuses = check_instant(domains)
+        if not statuses:
+            print("No confirmed Instant results; leaving this batch blank and stopping.", flush=True)
+            raise InstantNoResultsError(
+                "Instant returned no confirmed results. Check Instant access before retrying."
+            )
+        written = save_statuses(table, batch, instant_field, statuses)
+        print(f"  Wrote {written} Instant statuses.", flush=True)
+
+    if batch_index == 0:
+        print("No Instant records with a blank status were found.", flush=True)
+
+
 def process_table(table, mode: str = "all") -> None:
+    if mode == "instant":
+        process_instant_table(table)
+        return
+
     records = table.all()
     domain_field = SETTINGS["field_domain"]
     instant_field = SETTINGS["field_instant"]
@@ -256,7 +448,8 @@ def process_table(table, mode: str = "all") -> None:
         flush=True,
     )
 
-    for batch_index, batch in enumerate(chunks(pending_instant, SETTINGS["instant_batch_size"]), start=1):
+    instant_batches = chunks(pending_instant, configured_instant_batch_size())
+    for batch_index, batch in enumerate(instant_batches, start=1):
         domains = [normalize_domain(record["fields"][domain_field]) for record in batch]
         print(f"Instant batch {batch_index}: {len(batch)} donors", flush=True)
         statuses = check_instant(domains)
@@ -276,7 +469,7 @@ def process_table(table, mode: str = "all") -> None:
                 "Instant returned no confirmed results. Check Instant access before retrying."
             )
 
-        if batch_index < len(chunks(pending_instant, SETTINGS["instant_batch_size"])):
+        if batch_index < len(instant_batches):
             time.sleep(SETTINGS["pause_between_batches_sec"])
 
     unique_netim: list[dict] = []

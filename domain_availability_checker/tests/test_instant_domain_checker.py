@@ -1,24 +1,115 @@
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import airtable_donor_status as donor_status
+import instant_bulk_to_sheets as instant_bulk
 
 
 class InstantDomainCheckerTests(unittest.TestCase):
-    def test_stops_without_retrying_when_instant_check_is_blocked(self):
+    def test_instant_batch_size_can_be_configured_up_to_5000(self):
+        self.assertEqual(donor_status.validate_instant_batch_size(5000), 5000)
+        with self.assertRaises(ValueError):
+            donor_status.validate_instant_batch_size(5001)
+        with patch.dict(os.environ, {"INSTANT_BATCH_SIZE": "2500"}):
+            self.assertEqual(donor_status.configured_instant_batch_size(), 2500)
+
+    def test_instant_headless_mode_can_be_configured(self):
+        with patch.dict(os.environ, {"INSTANT_HEADLESS": "false"}):
+            self.assertFalse(donor_status.configured_instant_headless())
+        with patch.dict(os.environ, {"INSTANT_HEADLESS": "true"}):
+            self.assertTrue(donor_status.configured_instant_headless())
+
+    def test_instant_storage_state_path_uses_configured_file(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / "instant-state.json"
+            state_path.write_text('{"cookies": [], "origins": []}', encoding="utf-8")
+            with patch.dict(os.environ, {"INSTANT_STORAGE_STATE_PATH": str(state_path)}):
+                self.assertEqual(instant_bulk.instant_storage_state_path(), state_path)
+
+    def test_missing_configured_instant_storage_state_fails_clearly(self):
+        with patch.dict(os.environ, {"INSTANT_STORAGE_STATE_PATH": "missing-state.json"}):
+            with self.assertRaisesRegex(FileNotFoundError, "Instant storage state file not found"):
+                instant_bulk.instant_storage_state_path()
+
+    def test_uses_official_mcp_fallback_when_instant_check_is_blocked(self):
         with patch.object(
             donor_status,
             "scrape_instant_batch",
             side_effect=donor_status.InstantAccessError("/services/check HTTP 403"),
         ) as scrape:
-            result = donor_status.check_instant(["example.com"])
+            with patch.object(
+                donor_status,
+                "check_instant_via_mcp",
+                return_value=({"example.com": "taken"}, {"2026-11-15"}),
+            ) as mcp:
+                result = donor_status.check_instant(["example.com"])
 
-        self.assertIsNone(result)
+        self.assertEqual(result, {"example.com": "taken"})
         scrape.assert_called_once()
+        mcp.assert_called_once_with(["example.com"])
+
+    def test_mcp_maps_status_and_reports_snapshot_date(self):
+        initialize = Mock()
+        initialize.headers = {"Mcp-Session-Id": "test-session"}
+        initialize.json.return_value = {"result": {}}
+        initialized = Mock()
+        result = Mock()
+        result.json.return_value = {
+            "result": {
+                "structuredContent": {
+                    "results": [
+                        {
+                            "label": "ibert",
+                            "tld": "me",
+                            "isRegistered": True,
+                            "isRegisteredAsOf": "2026-11-15",
+                        },
+                        {
+                            "label": "foo",
+                            "tld": "net",
+                            "isRegistered": False,
+                            "isRegisteredAsOf": "2026-11-15",
+                        },
+                        {"label": "example", "tld": "org", "isRegistered": None},
+                    ]
+                }
+            }
+        }
+        session = Mock()
+        session.__enter__ = Mock(return_value=session)
+        session.__exit__ = Mock(return_value=False)
+        session.post.side_effect = [initialize, initialized, result]
+
+        with patch.object(donor_status.requests, "Session", return_value=session):
+            statuses, snapshot_dates = donor_status.check_instant_via_mcp(
+                [
+                    "m3u.ibert.me",
+                    "foo.net",
+                    "blog.foo.net",
+                    "example.org",
+                    "razro",
+                    "67.211.223.35",
+                ]
+            )
+
+        self.assertEqual(statuses, {"m3u.ibert.me": "taken", "foo.net": "available"})
+        self.assertEqual(snapshot_dates, {"2026-11-15"})
+        self.assertEqual(session.post.call_count, 3)
+        self.assertEqual(
+            session.post.call_args_list[2].kwargs["json"]["params"]["arguments"]["domains"],
+            ["ibert.me", "foo.net", "example.org"],
+        )
+
+    def test_registrable_domain_uses_public_suffix_rules(self):
+        self.assertEqual(donor_status.registrable_domain("foo.bar.co.uk"), "bar.co.uk")
+        self.assertEqual(donor_status.registrable_domain("razro"), "")
+        self.assertEqual(donor_status.registrable_domain("67.211.223.35"), "")
 
     def test_retries_when_instant_returns_no_confirmed_statuses(self):
         domains = ["example.com"]
