@@ -44,6 +44,17 @@ class InstantDomainCheckerTests(unittest.TestCase):
         self.assertIs(context, display)
         pyvirtualdisplay.Display.assert_called_once_with(visible=False, size=(1280, 1024))
 
+    def test_instant_api_registration_state_maps_to_status(self):
+        self.assertEqual(
+            instant_bulk.instant_api_status({"isRegistered": True, "isRegisteredAsOf": "2026-12-01"}),
+            ("taken", "Instant API snapshot (2026-12-01)"),
+        )
+        self.assertEqual(
+            instant_bulk.instant_api_status({"isRegistered": False}),
+            ("available", "Instant API snapshot"),
+        )
+        self.assertIsNone(instant_bulk.instant_api_status({"isRegistered": None}))
+
     def test_instant_storage_state_path_uses_configured_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             state_path = Path(temp_dir) / "instant-state.json"

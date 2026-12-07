@@ -70,6 +70,20 @@ def instant_display_context(headless: bool):
     return Display(visible=False, size=(1280, 1024))
 
 
+def instant_api_status(item: dict) -> tuple[str, str] | None:
+    registered = item.get("isRegistered")
+    if registered is True:
+        status = "taken"
+    elif registered is False:
+        status = "available"
+    else:
+        return None
+
+    snapshot_date = item.get("isRegisteredAsOf")
+    details = f"Instant API snapshot ({snapshot_date})" if snapshot_date else "Instant API snapshot"
+    return status, details
+
+
 @dataclass(slots=True)
 class RowDomain:
     row: int
@@ -252,6 +266,7 @@ def scrape_batch_statuses(
         )
 
         api_domain_keys: set[str] = set()
+        api_results_by_domain: dict[str, tuple[str, str]] = {}
         api_statuses: list[int] = []
         check_statuses: list[int] = []
         blocked_checks: list[str] = []
@@ -295,6 +310,9 @@ def scrape_batch_statuses(
                     continue
                 full = normalize_domain(f"{label}.{tld}")
                 api_domain_keys.add(full)
+                status = instant_api_status(item)
+                if status:
+                    api_results_by_domain[full] = status
 
         def on_request_failed(request) -> None:
             if "/services/bulk-check" in request.url:
@@ -383,6 +401,7 @@ def scrape_batch_statuses(
             dom_row_count = len(rows)
 
             out.clear()
+            out.update(api_results_by_domain)
             for row in rows:
                 domain = normalize_domain(row.get("domain", ""))
                 status_text = (row.get("statusText") or "").strip()
@@ -392,7 +411,7 @@ def scrape_batch_statuses(
                     out[domain] = ("taken", status_text)
                 elif re.search(r"\bavailable\b", normalized_status):
                     out[domain] = ("available", status_text)
-                else:
+                elif domain not in out:
                     out[domain] = ("unknown", f"unconfirmed DOM status: {status_text}; action: {action_text}")
 
             if blocked_checks:
@@ -409,6 +428,7 @@ def scrape_batch_statuses(
                 print(
                     f"  Instant results matched: {resolved}/{len(expected)} "
                     f"(bulk API items={api_item_count}, domain keys={len(api_domain_keys)}, "
+                    f"API confirmed={len(api_results_by_domain)}, "
                     f"check HTTP={check_statuses or 'pending'}, DOM rows={dom_row_count})",
                     flush=True,
                 )
@@ -429,7 +449,8 @@ def scrape_batch_statuses(
     final: dict[str, tuple[str, str]] = {}
     diagnostics = (
         f"bulk-check HTTP={api_statuses or 'none'}; API items={api_item_count}; "
-        f"API domain keys={len(api_domain_keys)}; check HTTP={check_statuses or 'none'}; "
+        f"API domain keys={len(api_domain_keys)}; API confirmed={len(api_results_by_domain)}; "
+        f"check HTTP={check_statuses or 'none'}; "
         f"DOM rows={dom_row_count}; navigation HTTP="
         f"{getattr(navigation_response, 'status', 'none')}"
     )
