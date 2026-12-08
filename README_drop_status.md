@@ -71,10 +71,18 @@ this file, source control, or chat.
   captures are found, both are written as `0`.
 - The `All Backlinks` field is not calculated or changed by this runner.
 - The default batch is 25 domains, with a maximum of 100 per run.
-- The Ahrefs run makes one request per domain and costs at least 50 API units;
-  actual use can be higher.
+- The Ahrefs run makes one request per unique domain in a run and returns at most
+  12 qualifying rows. With the current fields and filters, that caps the request
+  at 144 API units per domain (12 rows × 12 units); the minimum is 50 units.
+  If all 12 rows are returned, the result may be truncated, so `Backlinks 1k+`
+  is left unchanged rather than writing an incomplete count. Duplicate domains
+  reuse the same result within the run.
   The WAYBACK CHECKS run uses Wayback CDX and is independent of Ahrefs API units.
   It requires the Airtable token but not the Ahrefs API key.
+- If Internet Archive returns HTTP 503, the runner reports that Wayback is
+  temporarily unavailable, cancels queued snapshot requests, and skips the
+  remaining domains in that batch. The failed domain is not written to Airtable;
+  retry the batch after the archive service recovers.
 - The worker runs in memory. Do not restart or redeploy the service during a
   job. Stop cancels queued snapshot fetches and marks an interrupted scan
   `Partial`, so it can be retried. Render's free service may sleep while idle;

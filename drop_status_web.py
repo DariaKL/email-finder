@@ -25,7 +25,7 @@ AIRTABLE_TABLE_ID = os.environ.get("DROP_STATUS_AIRTABLE_TABLE_ID", "tblR1iWy4L0
 AIRTABLE_API_ROOT = "https://api.airtable.com/v0"
 AHREFS_API_ROOT = "https://api.ahrefs.com/v3/site-explorer"
 WAYBACK_CDX_URL = "https://web.archive.org/cdx/search/cdx"
-REFPAGES_LIMIT = 1000
+REFPAGES_LIMIT = 12
 WAYBACK_CDX_PAGE_SIZE = 5000
 WAYBACK_MAX_CDX_ROWS = 150_000
 WAYBACK_MAX_OTHER_SNAPSHOTS = 50
@@ -583,7 +583,7 @@ def fetch_wayback_report(
     adult_matches = []
     sex_matches = []
 
-    def fetch_snapshot(row: dict) -> tuple[dict, str | None, str | None]:
+    def fetch_snapshot(row: dict) -> tuple[dict, str | None, Exception | None]:
         archive_url = wayback_snapshot_url(row)
         try:
             with requests.Session() as snapshot_session:
@@ -593,7 +593,7 @@ def fetch_wayback_report(
             corpus = " ".join(parser.parts)[:1_000_000]
             return row, corpus, None
         except Exception as error:
-            return row, None, safe_error(error)
+            return row, None, error
 
     futures = {}
     stop_requested = False
@@ -608,10 +608,14 @@ def fetch_wayback_report(
             row, corpus, fetch_error = future.result()
             archive_url = wayback_snapshot_url(row)
             if fetch_error:
+                if is_wayback_unavailable(fetch_error):
+                    for pending in futures:
+                        pending.cancel()
+                    raise fetch_error
                 scan_errors += 1
                 partial = True
                 if scan_errors <= 5:
-                    evidence.append(f"Snapshot unavailable: {row['timestamp']} {archive_url} ({fetch_error})")
+                    evidence.append(f"Snapshot unavailable: {row['timestamp']} {archive_url} ({safe_error(fetch_error)})")
                 continue
 
             casino_terms = {match.group(0).lower() for match in CASINO_TERMS.finditer(corpus)}
@@ -728,8 +732,20 @@ def cleanup_tasks() -> None:
 def safe_error(error: Exception) -> str:
     response = getattr(error, "response", None)
     if response is not None:
+        if is_wayback_unavailable(error):
+            return "Wayback is temporarily unavailable (HTTP 503); try again later."
         return f"HTTP {response.status_code}: {response.text[:240]}"
     return str(error)[:240]
+
+
+def is_wayback_unavailable(error: Exception) -> bool:
+    response = getattr(error, "response", None)
+    response_url = (getattr(response, "url", "") or "") if response is not None else ""
+    return bool(
+        response is not None
+        and response.status_code == 503
+        and urlparse(response_url).hostname == "web.archive.org"
+    )
 
 
 def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> None:
@@ -738,6 +754,7 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
     session = requests.Session()
     queued_updates = []
     counts = {"updated": 0, "previewed": 0, "errors": 0, "partial": 0}
+    ahrefs_cache: dict[str, tuple[int | None, str | None]] = {}
 
     def flush_updates() -> None:
         if not queued_updates:
@@ -779,6 +796,7 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
             metrics = {field: fields.get(field) for field in METRIC_FIELDS}
             result = {"domain": domain, "metrics": metrics}
             issues = []
+            wayback_unavailable = False
 
             if str(fields.get(INSTANT_STATUS_FIELD) or "").strip().casefold() != "available":
                 result["metrics"] = {}
@@ -799,13 +817,18 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
                 for field, fetcher in fetchers.items():
                     if not is_blank(fields.get(field)):
                         continue
-                    try:
-                        value = fetcher(session, domain)
+                    if domain not in ahrefs_cache:
+                        try:
+                            ahrefs_cache[domain] = (fetcher(session, domain), None)
+                        except Exception as error:
+                            ahrefs_cache[domain] = (None, safe_error(error))
+                        time.sleep(0.15)
+                    value, fetch_error = ahrefs_cache[domain]
+                    if fetch_error:
+                        issues.append(f"{field}: {fetch_error}")
+                    else:
                         updates[field] = value
                         metrics[field] = value
-                    except Exception as error:
-                        issues.append(f"{field}: {safe_error(error)}")
-                    time.sleep(0.15)
 
                 retry_partial_wayback = (
                     scope == WAYBACK_YEARS_SCOPE
@@ -829,6 +852,7 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
                                 metrics[field] = value
                     except Exception as error:
                         issues.append(f"Wayback checks: {safe_error(error)}")
+                        wayback_unavailable = is_wayback_unavailable(error)
 
             if updates:
                 if apply_updates:
@@ -839,7 +863,7 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
                     counts["previewed"] += 1
             if issues:
                 counts["errors"] += 1
-                if any("At least 1000 matching referring pages" in issue for issue in issues):
+                if any(f"At least {REFPAGES_LIMIT} matching referring pages" in issue for issue in issues):
                     counts["partial"] += 1
 
             add_event(task, "result", {
@@ -851,6 +875,11 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
             })
             task["processed"] = index
             add_event(task, "counts", {"total": len(records), **counts, "processed": index})
+            if wayback_unavailable:
+                add_event(task, "log", {
+                    "message": "Wayback is temporarily unavailable; remaining domains were skipped to avoid repeated failed requests."
+                })
+                break
 
         flush_updates()
         if task["stop"]:
