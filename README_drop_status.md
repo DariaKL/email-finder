@@ -39,15 +39,14 @@ this file, source control, or chat.
 - The **Показники Ahrefs** button processes only `Backlinks 1k+`. Existing
   `Spam Links` and `Keywords` Airtable values are left unchanged. The
   **WAYBACK CHECKS** button processes Wayback First/Last Year,
-  `Wayback Theme Count (est.)`, and `Casino/Adult History`, plus the archive
-  status and evidence fields. It does not call Ahrefs.
+  `Wayback Theme Count (est.)`, and `Casino/Adult History`. Run status and
+  evidence appear in the results table, but are not stored in Airtable. It does
+  not call Ahrefs.
 - Both run buttons write results to Airtable after a confirmation. There is no
   preview mode in the web interface.
 - Only records with `instantdomainsearch.com` set to `available`, blank `Status`,
-  and at least one blank target field are read. Wayback records with
-  `Wayback Status` set to `Partial` are also retried, and their Wayback metrics
-  are refreshed.
-  Other existing values, including numeric zeroes, are preserved.
+  and at least one blank target field are read. Existing values, including
+  numeric zeroes, are preserved.
 - `Backlinks 1k+` stores active referring domains with traffic of at least
   1,000, with one result per domain and no first-seen date restriction.
 - The Wayback scan uses CDX resume-key pagination and reads up to 150,000 HTML
@@ -64,9 +63,10 @@ this file, source control, or chat.
   `Casino + Adult + Sex found`, as well as `Not found`, `Inconclusive`, or
   `No captures`. Sex terms (`sex`, `sexo`, `sexual`, `erotic`, `erotica`,
   `escort`) are classified separately; `escort` remains an Adult term as well.
-  Capped or incomplete scans are marked `Partial`; if no terms are found in a
-  partial scan, the combined result is `Inconclusive`. If CDX reaches its cap or
-  some non-homepage snapshots are not scanned, the archive status is `Partial`.
+  Capped or incomplete scans are marked `Partial` in the run results; if no
+  terms are found in a partial scan, the combined result is `Inconclusive`.
+  Partial scans are not written to Airtable. If CDX reaches its cap or some
+  non-homepage snapshots are not scanned, the run status is `Partial`.
 - `Wayback First Year` and `Wayback Last Year` are Number fields. When no HTML
   captures are found, both are written as `0`.
 - The `All Backlinks` field is not calculated or changed by this runner.

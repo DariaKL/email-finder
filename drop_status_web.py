@@ -46,8 +46,6 @@ WAYBACK_FIELDS = (
     WAYBACK_LAST_YEAR_FIELD,
     WAYBACK_THEME_COUNT_FIELD,
     CASINO_ADULT_HISTORY_FIELD,
-    WAYBACK_STATUS_FIELD,
-    WAYBACK_EVIDENCE_FIELD,
 )
 WAYBACK_YEARS_FIELDS = (WAYBACK_FIRST_YEAR_FIELD, WAYBACK_LAST_YEAR_FIELD)
 AHREFS_SCOPE_FIELDS = (BACKLINKS_1K_FIELD,)
@@ -72,8 +70,6 @@ WAYBACK_FIELD_DEFINITIONS = (
     {"name": WAYBACK_LAST_YEAR_FIELD, "type": "number", "options": {"precision": 0}, "description": "Latest year with an archived HTML capture for this domain; 0 means no captures."},
     {"name": WAYBACK_THEME_COUNT_FIELD, "type": "number", "options": {"precision": 0}, "description": "Count of sequential homepage theme periods inferred from casino/adult/sex keyword categories."},
     {"name": CASINO_ADULT_HISTORY_FIELD, "type": "singleLineText", "description": "Casino, Adult, and Sex findings (including combinations), Not found, Inconclusive, or No captures."},
-    {"name": WAYBACK_STATUS_FIELD, "type": "singleLineText", "description": "Complete, Partial, or No captures; see Wayback Evidence for scope and failures."},
-    {"name": WAYBACK_EVIDENCE_FIELD, "type": "multilineText", "description": "Wayback snapshot URLs and matched terms used as evidence."},
 )
 
 
@@ -233,9 +229,9 @@ def fetch_pending_records(session: requests.Session, limit: int, scope: str) -> 
     url = f"{AIRTABLE_API_ROOT}/{AIRTABLE_BASE_ID}/{AIRTABLE_TABLE_ID}"
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
 
-    def query(metric_fields: tuple[str, ...], retry_partial_wayback: bool = False) -> list[dict]:
+    def query(metric_fields: tuple[str, ...]) -> list[dict]:
         blank_metrics = ",".join(f"LEN({{{field}}}&'')=0" for field in metric_fields)
-        metric_filter = f"OR({blank_metrics},{{{WAYBACK_STATUS_FIELD}}}='Partial')" if retry_partial_wayback else f"OR({blank_metrics})"
+        metric_filter = f"OR({blank_metrics})"
         formula = f"AND({{Domain}}!='',LOWER({{{INSTANT_STATUS_FIELD}}}&'')='available',LEN({{{STATUS_FIELD}}}&'')=0,{metric_filter})"
         params = [
             ("pageSize", "100"),
@@ -261,7 +257,7 @@ def fetch_pending_records(session: requests.Session, limit: int, scope: str) -> 
     if scope == AHREFS_SCOPE:
         return query(AHREFS_SCOPE_FIELDS)
     if scope == WAYBACK_YEARS_SCOPE:
-        return query(WAYBACK_FIELDS, retry_partial_wayback=True)
+        return query(WAYBACK_FIELDS)
     else:
         raise ValueError(f"Unknown metric scope: {scope}")
 
@@ -830,13 +826,9 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
                         updates[field] = value
                         metrics[field] = value
 
-                retry_partial_wayback = (
-                    scope == WAYBACK_YEARS_SCOPE
-                    and fields.get(WAYBACK_STATUS_FIELD) == "Partial"
-                )
                 wayback_fields_missing = [
                     field for field in WAYBACK_FIELDS
-                    if retry_partial_wayback or is_blank(fields.get(field))
+                    if is_blank(fields.get(field))
                 ]
                 if scope == WAYBACK_YEARS_SCOPE and wayback_fields_missing:
                     try:
@@ -845,11 +837,16 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
                             domain,
                             should_stop=lambda: task["stop"],
                         )
-                        for field in wayback_fields_missing:
-                            value = wayback_metrics.get(field)
-                            if value is not None:
-                                updates[field] = value
-                                metrics[field] = value
+                        metrics[WAYBACK_STATUS_FIELD] = wayback_metrics.get(WAYBACK_STATUS_FIELD)
+                        metrics[WAYBACK_EVIDENCE_FIELD] = wayback_metrics.get(WAYBACK_EVIDENCE_FIELD)
+                        if wayback_metrics.get(WAYBACK_STATUS_FIELD) == "Partial":
+                            issues.append("Wayback scan was partial; incomplete metrics were not written to Airtable.")
+                        else:
+                            for field in wayback_fields_missing:
+                                value = wayback_metrics.get(field)
+                                if value is not None:
+                                    updates[field] = value
+                                    metrics[field] = value
                     except Exception as error:
                         issues.append(f"Wayback checks: {safe_error(error)}")
                         wayback_unavailable = is_wayback_unavailable(error)
