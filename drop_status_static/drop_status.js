@@ -89,13 +89,12 @@
     if (empty) empty.remove();
     const row = document.createElement("tr");
     const metrics = data.metrics || {};
-    const firstYear = metrics["Wayback First Year"];
     const lastYear = metrics["Wayback Last Year"];
-    const years = Number(firstYear) > 0 && Number(lastYear) > 0 ? `${firstYear}–${lastYear}` : "—";
+    const lastYearDisplay = Number(lastYear) > 0 ? lastYear : "—";
     const values = [
       data.domain || "—",
       metrics["Backlinks 1k+"] ?? "—",
-      years,
+      lastYearDisplay,
       metrics["Wayback Theme Count (est.)"] ?? "—",
       metrics["Casino/Adult History"] ?? "—",
     ];

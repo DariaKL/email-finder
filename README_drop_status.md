@@ -38,7 +38,7 @@ this file, source control, or chat.
 
 - The **Показники Ahrefs** button processes only `Backlinks 1k+`. Existing
   `Spam Links` and `Keywords` Airtable values are left unchanged. The
-  **WAYBACK CHECKS** button processes Wayback First/Last Year,
+  **WAYBACK CHECKS** button processes Wayback Last Year,
   `Wayback Theme Count (est.)`, and `Casino/Adult History`. Run status and
   evidence appear in the results table, but are not stored in Airtable. It does
   not call Ahrefs.
@@ -53,7 +53,7 @@ this file, source control, or chat.
   captures per domain. It classifies every homepage capture in the retrieved
   history and scans up to 50 additional unique non-homepage snapshots for
   casino/adult/sex terms. Unique snapshots are downloaded with at most four
-  concurrent requests. It fills the earliest/latest capture years and fetches
+  concurrent requests. It fills the latest capture year and fetches
   archived HTML to estimate sequential homepage theme periods. Theme periods
   are based only on casino/adult/sex
   terms, with all other captures classified as `Other`; returning to a theme
@@ -67,8 +67,8 @@ this file, source control, or chat.
   terms are found in a partial scan, the combined result is `Inconclusive`.
   Partial scans are not written to Airtable. If CDX reaches its cap or some
   non-homepage snapshots are not scanned, the run status is `Partial`.
-- `Wayback First Year` and `Wayback Last Year` are Number fields. When no HTML
-  captures are found, both are written as `0`.
+- `Wayback Last Year` is a Number field. When no HTML captures are found, it is
+  written as `0`. `Wayback First Year` is not queried or updated.
 - The `All Backlinks` field is not calculated or changed by this runner.
 - The default batch is 25 domains, with a maximum of 100 per run.
 - The Ahrefs run makes one request per unique domain in a run and returns at most

@@ -33,7 +33,6 @@ WAYBACK_FETCH_WORKERS = 4
 BACKLINKS_1K_FIELD = "Backlinks 1k+"
 INSTANT_STATUS_FIELD = "instantdomainsearch.com"
 STATUS_FIELD = "Status"
-WAYBACK_FIRST_YEAR_FIELD = "Wayback First Year"
 WAYBACK_LAST_YEAR_FIELD = "Wayback Last Year"
 WAYBACK_THEME_COUNT_FIELD = "Wayback Theme Count (est.)"
 CASINO_ADULT_HISTORY_FIELD = "Casino/Adult History"
@@ -42,12 +41,10 @@ WAYBACK_EVIDENCE_FIELD = "Wayback Evidence"
 AHREFS_SCOPE = "ahrefs"
 WAYBACK_YEARS_SCOPE = "wayback_years"
 WAYBACK_FIELDS = (
-    WAYBACK_FIRST_YEAR_FIELD,
     WAYBACK_LAST_YEAR_FIELD,
     WAYBACK_THEME_COUNT_FIELD,
     CASINO_ADULT_HISTORY_FIELD,
 )
-WAYBACK_YEARS_FIELDS = (WAYBACK_FIRST_YEAR_FIELD, WAYBACK_LAST_YEAR_FIELD)
 AHREFS_SCOPE_FIELDS = (BACKLINKS_1K_FIELD,)
 METRIC_FIELDS = (*AHREFS_SCOPE_FIELDS, *WAYBACK_FIELDS)
 MAX_DOMAINS_PER_RUN = 100
@@ -66,7 +63,6 @@ SEX_TERMS = re.compile(
 )
 
 WAYBACK_FIELD_DEFINITIONS = (
-    {"name": WAYBACK_FIRST_YEAR_FIELD, "type": "number", "options": {"precision": 0}, "description": "Earliest year with an archived HTML capture for this domain; 0 means no captures."},
     {"name": WAYBACK_LAST_YEAR_FIELD, "type": "number", "options": {"precision": 0}, "description": "Latest year with an archived HTML capture for this domain; 0 means no captures."},
     {"name": WAYBACK_THEME_COUNT_FIELD, "type": "number", "options": {"precision": 0}, "description": "Count of sequential homepage theme periods inferred from casino/adult/sex keyword categories."},
     {"name": CASINO_ADULT_HISTORY_FIELD, "type": "singleLineText", "description": "Casino, Adult, and Sex findings (including combinations), Not found, Inconclusive, or No captures."},
@@ -343,71 +339,6 @@ def fetch_archived_html(session: requests.Session, url: str) -> str:
     raise RuntimeError("The archived snapshot could not be fetched after retries.")
 
 
-def fetch_wayback_years(session: requests.Session, domain: str) -> tuple[dict, str | None]:
-    headers = ["timestamp", "statuscode", "mimetype"]
-    data = request_json(
-        session,
-        "GET",
-        WAYBACK_CDX_URL,
-        headers={"Accept": "application/json"},
-        params=[
-            ("url", domain),
-            ("matchType", "domain"),
-            ("output", "json"),
-            ("fl", ",".join(headers)),
-            ("filter", "statuscode:200"),
-            ("filter", "mimetype:text/html"),
-            ("limit", str(WAYBACK_MAX_CDX_ROWS + 1)),
-        ],
-        timeout=90,
-    )
-
-    rows = []
-    if isinstance(data, list) and data and isinstance(data[0], list):
-        rows = [dict(zip(data[0], row)) for row in data[1:] if isinstance(row, list)]
-    rows = [
-        row for row in rows
-        if row.get("timestamp") and row.get("statuscode") == "200" and row.get("mimetype") == "text/html"
-    ]
-    if not rows:
-        return {WAYBACK_FIRST_YEAR_FIELD: 0, WAYBACK_LAST_YEAR_FIELD: 0}, None
-
-    rows.sort(key=lambda row: row["timestamp"])
-    first_year = int(rows[0]["timestamp"][:4])
-    latest_record = rows[-1]
-    if len(rows) > WAYBACK_MAX_CDX_ROWS:
-        try:
-            latest_data = request_json(
-                session,
-                "GET",
-                WAYBACK_CDX_URL,
-                headers={"Accept": "application/json"},
-                params=[
-                    ("url", domain),
-                    ("matchType", "domain"),
-                    ("output", "json"),
-                    ("fl", ",".join(headers)),
-                    ("filter", "statuscode:200"),
-                    ("filter", "mimetype:text/html"),
-                    ("sort", "reverse"),
-                    ("limit", "1"),
-                ],
-                timeout=90,
-            )
-            if len(latest_data) <= 1 or not isinstance(latest_data[1], list):
-                raise RuntimeError("The reverse-sorted CDX query returned no latest capture.")
-            latest_record = dict(zip(latest_data[0], latest_data[1]))
-            if not latest_record.get("timestamp"):
-                raise RuntimeError("The latest CDX capture has no timestamp.")
-        except Exception as error:
-            return {WAYBACK_FIRST_YEAR_FIELD: first_year, WAYBACK_LAST_YEAR_FIELD: None}, safe_error(error)
-
-    return {
-        WAYBACK_FIRST_YEAR_FIELD: first_year,
-        WAYBACK_LAST_YEAR_FIELD: int(latest_record["timestamp"][:4]),
-    }, None
-
-
 def fetch_wayback_report(
     session: requests.Session,
     domain: str,
@@ -492,7 +423,6 @@ def fetch_wayback_report(
 
     if not records:
         return {
-            WAYBACK_FIRST_YEAR_FIELD: 0,
             WAYBACK_LAST_YEAR_FIELD: 0,
             WAYBACK_THEME_COUNT_FIELD: 0,
             CASINO_ADULT_HISTORY_FIELD: "No captures",
@@ -684,7 +614,6 @@ def fetch_wayback_report(
         casino_adult_status = "Inconclusive" if partial else "Not found"
 
     return {
-        WAYBACK_FIRST_YEAR_FIELD: int(records[0]["timestamp"][:4]),
         WAYBACK_LAST_YEAR_FIELD: (
             None if cdx_capped and latest_lookup_error else int(latest_record["timestamp"][:4])
         ),
