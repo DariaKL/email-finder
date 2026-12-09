@@ -351,10 +351,66 @@ def instant_record_pages(table):
     )
 
 
-def process_instant_table(table) -> None:
+def _has_field_value(value: object) -> bool:
+    return value is not None and (not isinstance(value, str) or bool(value.strip()))
+
+
+def deduplicate_domain_records(table) -> tuple[int, int]:
+    domain_field = SETTINGS["field_domain"]
+    grouped: dict[str, list[dict]] = {}
+    for record in table.all():
+        fields = record.get("fields", {})
+        domain = normalize_domain(fields.get(domain_field))
+        if domain:
+            grouped.setdefault(domain, []).append(record)
+
+    redundant_ids: list[str] = []
+    preserved_duplicates = 0
+    for records in grouped.values():
+        if len(records) < 2:
+            continue
+        ordered = sorted(
+            records,
+            key=lambda record: sum(
+                _has_field_value(value)
+                for name, value in record.get("fields", {}).items()
+                if name != domain_field
+            ),
+            reverse=True,
+        )
+        keeper_fields = ordered[0].get("fields", {})
+        for duplicate in ordered[1:]:
+            duplicate_fields = duplicate.get("fields", {})
+            is_redundant = all(
+                name == domain_field
+                or not _has_field_value(value)
+                or keeper_fields.get(name) == value
+                for name, value in duplicate_fields.items()
+            )
+            if is_redundant:
+                redundant_ids.append(duplicate["id"])
+            else:
+                preserved_duplicates += 1
+
+    deleted = 0
+    for start in range(0, len(redundant_ids), 10):
+        responses = table.batch_delete(redundant_ids[start : start + 10])
+        deleted += sum(bool(response.get("deleted")) for response in responses)
+    return deleted, preserved_duplicates
+
+
+def process_instant_table(table, deduplicate_domains: bool = False) -> None:
     domain_field = SETTINGS["field_domain"]
     instant_field = SETTINGS["field_instant"]
     batch_size = configured_instant_batch_size()
+    if deduplicate_domains:
+        print("Scanning Airtable for duplicate domains before Instant...", flush=True)
+        deleted, preserved = deduplicate_domain_records(table)
+        print(
+            f"Duplicate cleanup complete: deleted={deleted}; "
+            f"preserved_with_unique_data={preserved}.",
+            flush=True,
+        )
     batch: list[dict] = []
     batch_index = 0
     loaded = 0
@@ -408,9 +464,13 @@ def process_instant_table(table) -> None:
         print("No Instant records with a blank status were found.", flush=True)
 
 
-def process_table(table, mode: str = "all") -> None:
+def process_table(
+    table,
+    mode: str = "all",
+    deduplicate_domains_before_instant: bool = False,
+) -> None:
     if mode == "instant":
-        process_instant_table(table)
+        process_instant_table(table, deduplicate_domains_before_instant)
         return
 
     records = table.all()
@@ -547,7 +607,14 @@ def main() -> int:
         action="store_true",
         help="Check only RDAP need-to-check donors on Netim and write confirmed statuses.",
     )
+    parser.add_argument(
+        "--deduplicate-domains-before-instant",
+        action="store_true",
+        help="Delete only redundant Airtable domain rows before an Instant-only run.",
+    )
     args = parser.parse_args()
+    if args.deduplicate_domains_before_instant and not args.instant_only:
+        parser.error("--deduplicate-domains-before-instant requires --instant-only")
     mode = (
         "instant"
         if args.instant_only
@@ -566,7 +633,7 @@ def main() -> int:
 
     try:
         table = Api(token).table(SETTINGS["base_id"], SETTINGS["table_id"])
-        process_table(table, mode)
+        process_table(table, mode, args.deduplicate_domains_before_instant)
     except InstantNoResultsError as error:
         print(f"Instant check failed: {error}", flush=True)
         return 1

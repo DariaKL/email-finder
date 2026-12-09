@@ -109,6 +109,8 @@ tr:hover { background:#f8f9fa; }
                     <button class="btn btn-start" id="domainStatusStart-instant" onclick="startDomainStatus('instant')">▶ Запустити Instant</button>
                     <button class="btn btn-stop" id="domainStatusStop-instant" onclick="stopDomainStatus('instant')" disabled>■ Зупинити</button>
                 </div>
+                <label class="rdap-recheck-option"><input type="checkbox" id="instantDeduplicateDomains"> Видалити дублікати доменів перед запуском Instant</label>
+                <div>Лишиться найповніший рядок; дублікати з окремими даними не видалятимуться.</div>
                 <div class="log-panel" id="domainStatusLog-instant" aria-live="polite">Очікує запуску</div>
             </section>
             <section class="status-checker">
@@ -305,10 +307,15 @@ async function runBrowserRdap(job) {
 
 async function startDomainStatus(mode) {
     if (domainStatusClient[mode] === 'running' || domainStatusClient[mode] === 'loading') return;
+    const deduplicateDomains = mode === 'instant' && document.getElementById('instantDeduplicateDomains').checked;
+    if (deduplicateDomains && !confirm('Перед запуском Instant видалити лише дублікати без окремих даних?')) return;
     setDomainStatus(mode, 'loading');
     try {
         const options = {method:'POST'};
-        if (mode === 'rdap') {
+        if (mode === 'instant' && deduplicateDomains) {
+            options.headers = {'Content-Type':'application/json'};
+            options.body = JSON.stringify({deduplicate_domains:true});
+        } else if (mode === 'rdap') {
             options.headers = {'Content-Type':'application/json'};
             options.body = JSON.stringify({
                 recheck_existing: rdapRecheckExisting.checked,

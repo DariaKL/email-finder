@@ -13,6 +13,35 @@ import instant_bulk_to_sheets as instant_bulk
 
 
 class InstantDomainCheckerTests(unittest.TestCase):
+    def test_domain_deduplication_deletes_only_rows_subsumed_by_keeper(self):
+        table = Mock()
+        table.all.return_value = [
+            {
+                "id": "keeper",
+                "fields": {"Domain": "example.com", "Status": "active", "Notes": "kept"},
+            },
+            {"id": "redundant", "fields": {"Domain": "EXAMPLE.COM", "Status": "active"}},
+            {"id": "conflict", "fields": {"Domain": "example.com", "Status": "pending"}},
+            {"id": "other", "fields": {"Domain": "other.com"}},
+        ]
+        table.batch_delete.return_value = [{"id": "redundant", "deleted": True}]
+
+        deleted, preserved = donor_status.deduplicate_domain_records(table)
+
+        self.assertEqual((deleted, preserved), (1, 1))
+        table.batch_delete.assert_called_once_with(["redundant"])
+
+    def test_instant_deduplicates_before_loading_check_candidates(self):
+        table = Mock()
+        with (
+            patch.object(donor_status, "deduplicate_domain_records", return_value=(2, 0)) as deduplicate,
+            patch.object(donor_status, "instant_record_pages", return_value=iter([])),
+            patch.dict(os.environ, {"INSTANT_BATCH_SIZE": "5000"}),
+        ):
+            donor_status.process_instant_table(table, deduplicate_domains=True)
+
+        deduplicate.assert_called_once_with(table)
+
     def test_instant_batch_size_can_be_configured_up_to_5000(self):
         self.assertEqual(donor_status.validate_instant_batch_size(5000), 5000)
         with self.assertRaises(ValueError):

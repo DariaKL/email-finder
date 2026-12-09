@@ -530,6 +530,9 @@ def start_domain_status(mode):
             elif options_body.get("recheck_need_to_check"):
                 command.append("--recheck-need-to-check")
         else:
+            options_body = request.get_json(silent=True) or {}
+            if mode == "instant" and options_body.get("deduplicate_domains"):
+                command.append("--deduplicate-domains-before-instant")
             command.append(DOMAIN_STATUS_MODES[mode])
         options = {
             "cwd": str(DOMAIN_CHECKER_DIR),
