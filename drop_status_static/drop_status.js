@@ -5,6 +5,7 @@
   const limitInput = document.querySelector("#max-domains");
   const ahrefsButton = document.querySelector("#ahrefs-button");
   const waybackButton = document.querySelector("#wayback-button");
+  const deduplicateDomains = document.querySelector("#deduplicate-domains");
   const stopButton = document.querySelector("#stop-button");
   const connection = document.querySelector("#connection-state");
   const statusPill = document.querySelector("#run-status");
@@ -174,7 +175,10 @@
     const writeNote = scope === "ahrefs"
       ? "Заповнені значення не змінюватимуться."
       : "Порожні поля заповняться, а результати зі статусом Partial будуть перераховані.";
-    if (apply && !window.confirm(`Записати ${scopeLabel} в Airtable для до ${maxDomains} доменів? ${writeNote}`)) return;
+    const dedupeNote = deduplicateDomains.checked
+      ? " Перед цим будуть видалені лише дублікати без окремих даних."
+      : "";
+    if (apply && !window.confirm(`Записати ${scopeLabel} в Airtable для до ${maxDomains} доменів? ${writeNote}${dedupeNote}`)) return;
 
     resultsBody.replaceChildren();
     activityLog.replaceChildren();
@@ -193,7 +197,7 @@
       const response = await fetch(apiUrl("/api/run"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ max_domains: maxDomains, apply, scope }),
+        body: JSON.stringify({ max_domains: maxDomains, apply, scope, deduplicate_domains: deduplicateDomains.checked }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);

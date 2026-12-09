@@ -220,6 +220,79 @@ def request_json(
     raise RuntimeError("The API request could not be completed after retries.")
 
 
+def deduplicate_airtable_domains(session: requests.Session) -> tuple[int, int]:
+    token = os.environ["AIRTABLE_TOKEN"].strip()
+    url = f"{AIRTABLE_API_ROOT}/{AIRTABLE_BASE_ID}/{AIRTABLE_TABLE_ID}"
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    records = []
+    offset = None
+    while True:
+        params = [("pageSize", "100")]
+        if offset:
+            params.append(("offset", offset))
+        data = request_json(session, "GET", url, headers=headers, params=params)
+        records.extend(data.get("records", []))
+        offset = data.get("offset")
+        if not offset:
+            break
+        time.sleep(0.22)
+
+    grouped: dict[str, list[dict]] = {}
+    for record in records:
+        fields = record.get("fields", {})
+        domain = normalize_domain(fields.get("Domain"))
+        if domain:
+            grouped.setdefault(domain, []).append(record)
+
+    redundant_ids = []
+    preserved_duplicates = 0
+    for duplicates in grouped.values():
+        if len(duplicates) < 2:
+            continue
+        ordered = sorted(
+            duplicates,
+            key=lambda record: sum(
+                not is_blank(value)
+                for name, value in record.get("fields", {}).items()
+                if name != "Domain"
+            ),
+            reverse=True,
+        )
+        keeper_fields = ordered[0].get("fields", {})
+        for duplicate in ordered[1:]:
+            duplicate_fields = duplicate.get("fields", {})
+            is_redundant = all(
+                name == "Domain"
+                or is_blank(value)
+                or keeper_fields.get(name) == value
+                for name, value in duplicate_fields.items()
+            )
+            if is_redundant:
+                redundant_ids.append(duplicate["id"])
+            else:
+                preserved_duplicates += 1
+
+    deleted = 0
+    for start in range(0, len(redundant_ids), 10):
+        batch = redundant_ids[start : start + 10]
+        response = request_json(
+            session,
+            "DELETE",
+            url,
+            headers=headers,
+            params=[("records[]", record_id) for record_id in batch],
+        )
+        deleted_records = response.get("records", [])
+        batch_deleted = sum(bool(record.get("deleted")) for record in deleted_records)
+        if batch_deleted != len(batch):
+            raise RuntimeError(
+                f"Airtable deleted {batch_deleted} of {len(batch)} selected duplicate rows."
+            )
+        deleted += batch_deleted
+        time.sleep(0.22)
+    return deleted, preserved_duplicates
+
+
 def fetch_pending_records(session: requests.Session, limit: int, scope: str) -> list[dict]:
     token = os.environ["AIRTABLE_TOKEN"].strip()
     url = f"{AIRTABLE_API_ROOT}/{AIRTABLE_BASE_ID}/{AIRTABLE_TABLE_ID}"
@@ -673,7 +746,13 @@ def is_wayback_unavailable(error: Exception) -> bool:
     )
 
 
-def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> None:
+def run_job(
+    task_id: str,
+    max_domains: int,
+    apply_updates: bool,
+    scope: str,
+    deduplicate_domains: bool = False,
+) -> None:
     global ACTIVE_TASK_ID
     task = TASKS[task_id]
     session = requests.Session()
@@ -700,6 +779,12 @@ def run_job(task_id: str, max_domains: int, apply_updates: bool, scope: str) -> 
         add_event(task, "status", {"status": "loading"})
         scope_label = "Ahrefs metrics" if scope == AHREFS_SCOPE else "Wayback checks"
         add_event(task, "log", {"message": f"Reading up to {max_domains} eligible records for {scope_label}."})
+        if deduplicate_domains:
+            add_event(task, "log", {"message": "Removing fully redundant duplicate-domain rows before selection."})
+            deleted, preserved = deduplicate_airtable_domains(session)
+            add_event(task, "log", {
+                "message": f"Duplicate cleanup: deleted {deleted} rows; preserved {preserved} duplicates with unique data."
+            })
         records = fetch_pending_records(session, max_domains, scope)
         task["total"] = len(records)
         add_event(task, "counts", {"total": len(records), **counts})
@@ -873,6 +958,7 @@ def start_run():
         return jsonify({"error": f"The domain limit must be between 1 and {MAX_DOMAINS_PER_RUN}."}), 400
 
     apply_updates = data.get("apply") is True
+    deduplicate_domains = data.get("deduplicate_domains") is True
     cleanup_tasks()
     with RUN_LOCK:
         if ACTIVE_TASK_ID:
@@ -898,7 +984,11 @@ def start_run():
         }
         TASKS[task_id] = task
         ACTIVE_TASK_ID = task_id
-        worker = threading.Thread(target=run_job, args=(task_id, max_domains, apply_updates, scope), daemon=True)
+        worker = threading.Thread(
+            target=run_job,
+            args=(task_id, max_domains, apply_updates, scope, deduplicate_domains),
+            daemon=True,
+        )
         worker.start()
     return jsonify({"task_id": task_id, "apply": apply_updates, "scope": scope})
 
