@@ -42,6 +42,13 @@ SETTINGS = {
     "slow_mo_ms": 0,
     "batch_wait_timeout_sec": 60,
 }
+INSTANT_BULK_URL = "https://instantdomainsearch.com/bulk-domain-search"
+INSTANT_FORM_SELECTOR = (
+    'input[type="file"], textarea[placeholder*="pavilion.com"], '
+    'input[placeholder*="Type some domains"], input[placeholder*="Type or paste more domains"]'
+)
+INSTANT_NAVIGATION_TIMEOUT_MS = 60_000
+INSTANT_FORM_READY_TIMEOUT_MS = 45_000
 
 
 class InstantAccessError(RuntimeError):
@@ -68,6 +75,19 @@ def instant_display_context(headless: bool):
     from pyvirtualdisplay import Display
 
     return Display(visible=False, size=(1280, 1024))
+
+
+def open_instant_bulk_page(page):
+    response = page.goto(
+        INSTANT_BULK_URL,
+        wait_until="commit",
+        timeout=INSTANT_NAVIGATION_TIMEOUT_MS,
+    )
+    page.locator(INSTANT_FORM_SELECTOR).first.wait_for(
+        state="attached",
+        timeout=INSTANT_FORM_READY_TIMEOUT_MS,
+    )
+    return response
 
 
 def instant_api_status(item: dict) -> tuple[str, str] | None:
@@ -260,10 +280,7 @@ def scrape_batch_statuses(
             storage_state=str(storage_state_path) if storage_state_path else None
         )
         page = context.new_page()
-        navigation_response = page.goto(
-            "https://instantdomainsearch.com/bulk-domain-search",
-            wait_until="domcontentloaded",
-        )
+        navigation_response = open_instant_bulk_page(page)
 
         api_domain_keys: set[str] = set()
         api_results_by_domain: dict[str, tuple[str, str]] = {}

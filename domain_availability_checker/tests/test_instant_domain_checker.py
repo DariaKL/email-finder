@@ -60,6 +60,25 @@ class InstantDomainCheckerTests(unittest.TestCase):
         with patch.object(instant_bulk.os, "name", "nt"):
             self.assertIsInstance(instant_bulk.instant_display_context(False), nullcontext)
 
+    def test_instant_navigation_waits_for_commit_then_bulk_form(self):
+        page = Mock()
+        response = Mock()
+        page.goto.return_value = response
+
+        result = instant_bulk.open_instant_bulk_page(page)
+
+        self.assertIs(result, response)
+        page.goto.assert_called_once_with(
+            instant_bulk.INSTANT_BULK_URL,
+            wait_until="commit",
+            timeout=instant_bulk.INSTANT_NAVIGATION_TIMEOUT_MS,
+        )
+        page.locator.assert_called_once_with(instant_bulk.INSTANT_FORM_SELECTOR)
+        page.locator.return_value.first.wait_for.assert_called_once_with(
+            state="attached",
+            timeout=instant_bulk.INSTANT_FORM_READY_TIMEOUT_MS,
+        )
+
     def test_virtual_display_is_created_for_headful_linux(self):
         display = Mock()
         pyvirtualdisplay = Mock(Display=Mock(return_value=display))
