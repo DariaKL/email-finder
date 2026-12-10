@@ -185,7 +185,6 @@ const domainStatusModes = ['instant', 'rdap'];
 const domainStatusClient = Object.fromEntries(domainStatusModes.map(mode => [mode, 'idle']));
 const rdapRecheckExisting = document.getElementById('domainStatusRdapRecheck');
 const rdapRecheckNeedToCheck = document.getElementById('domainStatusRdapRecheckNeedToCheck');
-let rdapBrowserStopRequested = false;
 rdapRecheckExisting.addEventListener('change', () => {
     if (rdapRecheckExisting.checked) rdapRecheckNeedToCheck.checked = false;
 });
@@ -221,90 +220,6 @@ async function refreshDomainStatus() {
     } catch (_) {}
 }
 
-async function runBrowserRdap(job) {
-    rdapBrowserStopRequested = false;
-    const results = [];
-    let lastRequestAt = 0;
-    let finalStatus = 'done';
-    let reason = '';
-
-    const flushResults = async () => {
-        if (!results.length) return;
-        const batch = results.slice();
-        const response = await fetch('/domain-status/rdap-browser/results', {
-            method:'POST',
-            headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({job_id:job.job_id, results:batch})
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        results.splice(0, batch.length);
-    };
-
-    try {
-        for (let index = 0; index < job.targets.length; index += 1) {
-            if (rdapBrowserStopRequested) {
-                finalStatus = 'stopped';
-                break;
-            }
-            const target = job.targets[index];
-            let status = 'need to check';
-            if (!target.endpoint) {
-                reason = `No RDAP endpoint for ${target.domain}.`;
-            } else {
-                const waitMs = Math.max(0, 1000 - (Date.now() - lastRequestAt));
-                if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
-                if (rdapBrowserStopRequested) {
-                    finalStatus = 'stopped';
-                    break;
-                }
-                lastRequestAt = Date.now();
-                try {
-                    const response = await fetch(
-                        `${target.endpoint}/domain/${encodeURIComponent(target.domain)}`,
-                        {
-                            headers:{'Accept':'application/rdap+json, application/json'},
-                            signal:AbortSignal.timeout(15000)
-                        }
-                    );
-                    if (response.status === 200) {
-                        const payload = await response.json();
-                        status = payload?.objectClassName === 'domain' ? 'busy' : 'need to check';
-                    } else if (response.status === 404) {
-                        status = 'free';
-                    } else {
-                        reason = `RDAP endpoint returned HTTP ${response.status}; stopping to avoid unreliable checks.`;
-                        finalStatus = 'error';
-                    }
-                } catch (error) {
-                    reason = `Browser could not complete the RDAP request: ${error.message}`;
-                    finalStatus = 'error';
-                }
-            }
-
-            results.push({domain:target.domain, status});
-            if (results.length >= 10 || finalStatus !== 'done' || index === job.targets.length - 1) {
-                await flushResults();
-            }
-            if (finalStatus !== 'done') break;
-        }
-        await flushResults();
-    } catch (error) {
-        finalStatus = 'error';
-        reason = `Could not save RDAP results: ${error.message}`;
-    }
-
-    try {
-        await fetch('/domain-status/rdap-browser/finish', {
-            method:'POST',
-            headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({job_id:job.job_id, status:finalStatus, reason})
-        });
-    } finally {
-        await refreshDomainStatus();
-    }
-}
-
 async function startDomainStatus(mode) {
     if (domainStatusClient[mode] === 'running' || domainStatusClient[mode] === 'loading') return;
     const deduplicateDomains = mode === 'instant' && document.getElementById('instantDeduplicateDomains').checked;
@@ -326,9 +241,6 @@ async function startDomainStatus(mode) {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
         await refreshDomainStatus();
-        if (mode === 'rdap' && data.browser_rdap) {
-            await runBrowserRdap(data);
-        }
     } catch (error) {
         const log = document.getElementById(`domainStatusLog-${mode}`);
         log.textContent = `[ERROR] ${error.message}`;
@@ -337,7 +249,6 @@ async function startDomainStatus(mode) {
 }
 
 async function stopDomainStatus(mode) {
-    if (mode === 'rdap') rdapBrowserStopRequested = true;
     try {
         const response = await fetch(`/domain-status/stop/${mode}`, {method:'POST'});
         const data = await response.json();

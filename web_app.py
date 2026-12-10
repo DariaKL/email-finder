@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Email Finder — Web App (Flask + SSE)
-4 Airtable tabs: Anna, Vlad, Mykola, Khrystia
+5 Airtable tabs: Anna, Vlad, Mykola, Khrystia, Dasha
 """
 
 import os
@@ -35,7 +35,7 @@ AIRTABLE_HEADERS = {
     "Content-Type": "application/json",
 }
 
-TABLES = ["Anna", "Vlad", "Mykola", "Khrystia"]
+TABLES = ["Anna", "Vlad", "Mykola", "Khrystia", "Dasha"]
 
 PARALLEL = 3
 DEADLINE = 20
@@ -55,7 +55,6 @@ domain_status_processes = {}
 domain_status_stop_requested = {mode: False for mode in DOMAIN_STATUS_MODES}
 domain_status_logs = {mode: deque(maxlen=300) for mode in DOMAIN_STATUS_MODES}
 domain_status_lock = threading.RLock()
-rdap_browser_job = None
 
 
 def _domain_status_python():
@@ -81,72 +80,6 @@ def _domain_status_environment():
                     env["AIRTABLE_TOKEN"] = value
                 break
     return env
-
-
-def _start_browser_rdap(options_body):
-    global rdap_browser_job
-
-    if options_body.get("recheck_existing") and options_body.get("recheck_need_to_check"):
-        return jsonify({"error": "RDAP recheck modes are mutually exclusive"}), 400
-
-    token = _domain_status_environment().get("AIRTABLE_TOKEN", "").strip()
-    if not token:
-        return jsonify({"error": "AIRTABLE_TOKEN is not configured on the web server"}), 503
-
-    try:
-        table = rdap_worker.Api(token).table(rdap_worker.BASE_ID, rdap_worker.TABLE_ID)
-        targets, candidate_records = rdap_worker.load_targets(
-            table,
-            bool(options_body.get("recheck_existing")),
-            bool(options_body.get("recheck_need_to_check")),
-        )
-        services = rdap_worker.load_bootstrap()
-    except Exception as error:
-        return jsonify({"error": f"Could not prepare RDAP checks: {error}"}), 502
-
-    browser_targets = [
-        {
-            "domain": domain,
-            "endpoint": (rdap_worker.endpoints_for(domain, services) or (None,))[0],
-        }
-        for domain in targets
-    ]
-    job_id = uuid.uuid4().hex
-    with domain_status_lock:
-        for running_mode, process in domain_status_processes.items():
-            if process.poll() is None:
-                return jsonify({
-                    "error": f"A status check is already running ({running_mode})",
-                    "mode": running_mode,
-                    "pid": process.pid,
-                }), 409
-        if rdap_browser_job and rdap_browser_job["status"] == "running":
-            return jsonify({"error": "An RDAP check is already running"}), 409
-
-        domain_status_logs["rdap"].clear()
-        domain_status_stop_requested["rdap"] = False
-        domain_status_logs["rdap"].append(
-            f"Available records selected: {candidate_records}; unique domains queued: {len(targets)}; "
-            "RDAP requests will run from this browser."
-        )
-        if not targets:
-            domain_status_logs["rdap"].append("No available domains need RDAP checks.")
-            status = "done"
-        else:
-            status = "running"
-        rdap_browser_job = {
-            "id": job_id,
-            "table": table,
-            "targets": targets,
-            "processed": set(),
-            "status": status,
-            "stop_requested": False,
-            "completed": 0,
-            "written": 0,
-            "total": len(targets),
-        }
-
-    return jsonify({"ok": True, "browser_rdap": True, "job_id": job_id, "targets": browser_targets})
 
 
 def _read_domain_status_output(mode, process):
@@ -459,14 +392,6 @@ def domain_status_state():
     workers = {}
     with domain_status_lock:
         for mode in DOMAIN_STATUS_MODES:
-            if mode == "rdap" and rdap_browser_job is not None:
-                workers[mode] = {
-                    "status": rdap_browser_job["status"],
-                    "pid": None,
-                    "return_code": None,
-                    "log": list(domain_status_logs[mode]),
-                }
-                continue
             process = domain_status_processes.get(mode)
             return_code = process.poll() if process else None
             if process is None:
@@ -490,8 +415,10 @@ def domain_status_state():
 def start_domain_status(mode):
     if mode not in DOMAIN_STATUS_MODES:
         return jsonify({"error": "Invalid checker mode"}), 400
-    if mode == "rdap":
-        return _start_browser_rdap(request.get_json(silent=True) or {})
+
+    options_body = request.get_json(silent=True) or {}
+    if mode == "rdap" and options_body.get("recheck_existing") and options_body.get("recheck_need_to_check"):
+        return jsonify({"error": "RDAP recheck modes are mutually exclusive"}), 400
 
     script_name = "rdap_availability_worker.py" if mode == "rdap" else "airtable_donor_status.py"
     script = DOMAIN_CHECKER_DIR / script_name
@@ -522,15 +449,11 @@ def start_domain_status(mode):
             str(script),
         ]
         if mode == "rdap":
-            options_body = request.get_json(silent=True) or {}
-            if options_body.get("recheck_existing") and options_body.get("recheck_need_to_check"):
-                return jsonify({"error": "RDAP recheck modes are mutually exclusive"}), 400
             if options_body.get("recheck_existing"):
                 command.append("--recheck-existing")
             elif options_body.get("recheck_need_to_check"):
                 command.append("--recheck-need-to-check")
         else:
-            options_body = request.get_json(silent=True) or {}
             if mode == "instant" and options_body.get("deduplicate_domains"):
                 command.append("--deduplicate-domains-before-instant")
             command.append(DOMAIN_STATUS_MODES[mode])
@@ -558,95 +481,12 @@ def start_domain_status(mode):
     return jsonify({"ok": True, "mode": mode, "pid": process.pid})
 
 
-@app.route("/domain-status/rdap-browser/results", methods=["POST"])
-def save_browser_rdap_results():
-    payload = request.get_json(silent=True) or {}
-    job_id = payload.get("job_id")
-    results = payload.get("results")
-    if not isinstance(results, list) or not results or len(results) > 10:
-        return jsonify({"error": "Submit between 1 and 10 RDAP results"}), 400
-
-    with domain_status_lock:
-        job = rdap_browser_job
-        if not job or job["id"] != job_id or job["status"] != "running":
-            return jsonify({"error": "RDAP job is not active"}), 409
-
-        updates = []
-        validated_domains = []
-        for item in results:
-            if not isinstance(item, dict):
-                return jsonify({"error": "Invalid RDAP result"}), 400
-            domain = rdap_worker.normalize_domain(item.get("domain"))
-            status = item.get("status")
-            record_ids = job["targets"].get(domain)
-            if (
-                not record_ids
-                or domain in job["processed"]
-                or domain in validated_domains
-                or status not in {"free", "busy", "need to check"}
-            ):
-                return jsonify({"error": "RDAP result is not valid for this job"}), 400
-            validated_domains.append(domain)
-            updates.extend(
-                {"id": record_id, "fields": {rdap_worker.RDAP_FIELD: status}}
-                for record_id in record_ids
-            )
-
-        try:
-            for start in range(0, len(updates), rdap_worker.BATCH_SIZE):
-                rdap_worker.write_batch(
-                    job["table"],
-                    updates[start : start + rdap_worker.BATCH_SIZE],
-                )
-        except Exception as error:
-            return jsonify({"error": f"Could not save RDAP results: {error}"}), 502
-
-        job["processed"].update(validated_domains)
-        job["completed"] += len(validated_domains)
-        job["written"] += len(updates)
-        if job["completed"] % 10 == 0 or job["completed"] == job["total"]:
-            domain_status_logs["rdap"].append(
-                f"Progress {job['completed']}/{job['total']}; "
-                f"written={job['written']}; remaining={job['total'] - job['completed']}."
-            )
-        return jsonify({"ok": True, "completed": job["completed"], "written": job["written"]})
-
-
-@app.route("/domain-status/rdap-browser/finish", methods=["POST"])
-def finish_browser_rdap():
-    global rdap_browser_job
-
-    payload = request.get_json(silent=True) or {}
-    with domain_status_lock:
-        job = rdap_browser_job
-        if not job or job["id"] != payload.get("job_id") or job["status"] != "running":
-            return jsonify({"error": "RDAP job is not active"}), 409
-
-        status = payload.get("status")
-        if status not in {"done", "stopped", "error"}:
-            return jsonify({"error": "Invalid RDAP job status"}), 400
-        if job["stop_requested"] and status == "done":
-            status = "stopped"
-        job["status"] = status
-        reason = str(payload.get("reason", "")).strip()
-        if reason:
-            domain_status_logs["rdap"].append(reason[:300])
-        domain_status_logs["rdap"].append(
-            f"Finished: processed={job['completed']}/{job['total']}; written={job['written']}; "
-            f"stopped={status == 'stopped'}."
-        )
-    return jsonify({"ok": True, "status": status})
-
-
 @app.route("/domain-status/stop/<mode>", methods=["POST"])
 def stop_domain_status(mode):
     if mode not in DOMAIN_STATUS_MODES:
         return jsonify({"error": "Invalid checker mode"}), 400
 
     with domain_status_lock:
-        if mode == "rdap" and rdap_browser_job and rdap_browser_job["status"] == "running":
-            rdap_browser_job["stop_requested"] = True
-            return jsonify({"ok": True, "mode": mode})
         process = domain_status_processes.get(mode)
         if process is None or process.poll() is not None:
             return jsonify({"error": "No running status check"}), 409
