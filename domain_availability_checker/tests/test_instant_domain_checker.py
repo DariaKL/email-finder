@@ -132,6 +132,27 @@ class InstantDomainCheckerTests(unittest.TestCase):
         scrape.assert_called_once()
         mcp.assert_called_once_with(["example.com"])
 
+    def test_uses_dated_mcp_fallback_when_chromium_page_crashes(self):
+        with (
+            patch.object(
+                donor_status,
+                "scrape_instant_batch",
+                side_effect=RuntimeError("Page.wait_for_timeout: Page crashed"),
+            ) as scrape,
+            patch.object(
+                donor_status,
+                "check_instant_via_mcp",
+                return_value=({"example.com": "taken"}, {"2026-12-10"}),
+            ) as mcp,
+            patch("builtins.print") as print_log,
+        ):
+            result = donor_status.check_instant(["example.com"])
+
+        self.assertEqual(result, {"example.com": "taken"})
+        scrape.assert_called_once()
+        mcp.assert_called_once_with(["example.com"])
+        self.assertTrue(any("2026-12-10; not live" in str(call) for call in print_log.call_args_list))
+
     def test_mcp_maps_status_and_reports_snapshot_date(self):
         initialize = Mock()
         initialize.headers = {"Mcp-Session-Id": "test-session"}

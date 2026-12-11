@@ -258,6 +258,24 @@ def check_instant_via_mcp(domains: list[str]) -> tuple[dict[str, str], set[str]]
     return statuses, snapshot_dates
 
 
+def _check_instant_via_mcp_fallback(domains: list[str], reason: str) -> dict[str, str] | None:
+    print(f"Instant {reason}; switching to official MCP index.", flush=True)
+    try:
+        statuses, snapshot_dates = check_instant_via_mcp(domains)
+        date_label = ", ".join(sorted(snapshot_dates)) or "date unavailable"
+        valid_domain_count = sum(bool(registrable_domain(domain)) for domain in domains)
+        print(
+            f"  Instant MCP returned {len(statuses)}/{valid_domain_count} valid-domain statuses; "
+            f"skipped {len(domains) - valid_domain_count} malformed entries "
+            f"({date_label}; not live).",
+            flush=True,
+        )
+        return statuses or None
+    except Exception as error:
+        print(f"  Instant MCP fallback failed: {error}", flush=True)
+        return None
+
+
 def check_instant(domains: list[str]) -> dict[str, str] | None:
     for attempt in range(1, SETTINGS["max_batch_attempts"] + 1):
         try:
@@ -276,25 +294,17 @@ def check_instant(domains: list[str]) -> dict[str, str] | None:
                 raise RuntimeError("Instant returned no confirmed statuses.")
             return confirmed
         except InstantAccessError as error:
-            print(f"  Instant website blocked ({error}); switching to official MCP index.", flush=True)
-            try:
-                statuses, snapshot_dates = check_instant_via_mcp(domains)
-                date_label = ", ".join(sorted(snapshot_dates)) or "date unavailable"
-                valid_domain_count = sum(bool(registrable_domain(domain)) for domain in domains)
-                print(
-                    f"  Instant MCP returned {len(statuses)}/{valid_domain_count} valid-domain statuses; "
-                    f"skipped {len(domains) - valid_domain_count} malformed entries "
-                    f"({date_label}; not live).",
-                    flush=True,
-                )
-                return statuses or None
-            except Exception as mcp_error:
-                print(f"  Instant MCP fallback failed: {mcp_error}", flush=True)
-                return None
+            return _check_instant_via_mcp_fallback(domains, f"website blocked ({error})")
         except FileNotFoundError as error:
             print(f"  Instant auth state file unavailable ({error}); stopping without retrying.", flush=True)
             return None
         except Exception as error:
+            error_message = str(error).lower()
+            if any(
+                marker in error_message
+                for marker in ("page crashed", "target crashed", "target closed", "browser has been closed")
+            ):
+                return _check_instant_via_mcp_fallback(domains, f"browser crashed ({error})")
             print(f"  Instant attempt {attempt}/{SETTINGS['max_batch_attempts']} failed: {error}", flush=True)
             if attempt < SETTINGS["max_batch_attempts"]:
                 print(f"  Retrying in {SETTINGS['pause_between_batches_sec']} seconds.", flush=True)
