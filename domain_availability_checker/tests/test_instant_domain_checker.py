@@ -79,6 +79,19 @@ class InstantDomainCheckerTests(unittest.TestCase):
             timeout=instant_bulk.INSTANT_FORM_READY_TIMEOUT_MS,
         )
 
+    def test_csv_upload_timeout_falls_back_to_text_input(self):
+        file_input = Mock()
+        file_input.first.set_input_files.side_effect = instant_bulk.PlaywrightTimeoutError("timeout")
+
+        with patch("builtins.print"):
+            uploaded = instant_bulk.try_upload_instant_csv(file_input, "batch.csv")
+
+        self.assertFalse(uploaded)
+        file_input.first.set_input_files.assert_called_once_with(
+            "batch.csv",
+            timeout=instant_bulk.INSTANT_CSV_UPLOAD_TIMEOUT_MS,
+        )
+
     def test_virtual_display_is_created_for_headful_linux(self):
         display = Mock()
         pyvirtualdisplay = Mock(Display=Mock(return_value=display))

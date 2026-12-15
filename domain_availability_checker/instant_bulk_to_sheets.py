@@ -49,6 +49,7 @@ INSTANT_FORM_SELECTOR = (
 )
 INSTANT_NAVIGATION_TIMEOUT_MS = 60_000
 INSTANT_FORM_READY_TIMEOUT_MS = 45_000
+INSTANT_CSV_UPLOAD_TIMEOUT_MS = 10_000
 
 
 class InstantAccessError(RuntimeError):
@@ -88,6 +89,15 @@ def open_instant_bulk_page(page):
         timeout=INSTANT_FORM_READY_TIMEOUT_MS,
     )
     return response
+
+
+def try_upload_instant_csv(file_input, csv_path: str) -> bool:
+    try:
+        file_input.first.set_input_files(csv_path, timeout=INSTANT_CSV_UPLOAD_TIMEOUT_MS)
+        return True
+    except (PlaywrightTimeoutError, TargetClosedError) as error:
+        print(f"  Instant CSV upload failed ({error}); falling back to text input.", flush=True)
+        return False
 
 
 def instant_api_status(item: dict) -> tuple[str, str] | None:
@@ -358,8 +368,7 @@ def scrape_batch_statuses(
                 f.write("domain\n")
                 for d in domains:
                     f.write(f"{normalize_domain(d)}\n")
-            file_input.first.set_input_files(temp_csv_path)
-            imported = True
+            imported = try_upload_instant_csv(file_input, temp_csv_path)
 
         # Fallback path: type/paste domains into visible input.
         if not imported:
@@ -380,12 +389,17 @@ def scrape_batch_statuses(
                 browser.close()
                 return {normalize_domain(d): ("unknown", "bulk input not found") for d in domains}
 
-        # CSV import opens an "Import Preview" dialog that needs its Search button clicked.
-        preview_search = page.locator('div[role="dialog"] button:has-text("Search")')
-        try:
-            preview_search.first.wait_for(state="visible", timeout=30000)
-            preview_search.first.click()
-        except PlaywrightTimeoutError:
+        if imported:
+            preview_search = page.locator('div[role="dialog"] button:has-text("Search")')
+            try:
+                preview_search.first.wait_for(state="visible", timeout=30000)
+                preview_search.first.click()
+            except PlaywrightTimeoutError:
+                page.keyboard.press("Control+Enter")
+                search_button = page.locator('button:has-text("Search all domains")')
+                if search_button.count() > 0:
+                    search_button.first.click()
+        else:
             page.keyboard.press("Control+Enter")
             search_button = page.locator('button:has-text("Search all domains")')
             if search_button.count() > 0:
