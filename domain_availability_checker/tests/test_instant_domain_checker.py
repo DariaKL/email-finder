@@ -94,6 +94,10 @@ class InstantDomainCheckerTests(unittest.TestCase):
             timeout=instant_bulk.INSTANT_FORM_READY_TIMEOUT_MS,
         )
 
+    def test_instant_form_and_text_input_selectors_match_bulk_input_element(self):
+        self.assertIn('input[placeholder*="pavilion.com"]', instant_bulk.INSTANT_FORM_SELECTOR)
+        self.assertIn('input[placeholder*="pavilion.com"]', instant_bulk.INSTANT_TEXT_INPUT_SELECTOR)
+
     def test_csv_upload_timeout_falls_back_to_text_input(self):
         file_input = Mock()
         file_input.first.set_input_files.side_effect = instant_bulk.PlaywrightTimeoutError("timeout")

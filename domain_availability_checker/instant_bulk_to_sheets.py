@@ -43,8 +43,11 @@ SETTINGS = {
     "batch_wait_timeout_sec": 60,
 }
 INSTANT_BULK_URL = "https://instantdomainsearch.com/bulk-domain-search"
+INSTANT_TEXT_INPUT_SELECTOR = (
+    'textarea[placeholder*="pavilion.com"], input[placeholder*="pavilion.com"]'
+)
 INSTANT_FORM_SELECTOR = (
-    'input[type="file"], textarea[placeholder*="pavilion.com"], '
+    'input[type="file"], ' + INSTANT_TEXT_INPUT_SELECTOR + ', '
     'input[placeholder*="Type some domains"], input[placeholder*="Type or paste more domains"]'
 )
 INSTANT_NAVIGATION_TIMEOUT_MS = 60_000
@@ -379,14 +382,14 @@ def scrape_batch_statuses(
 
         # Fallback path: type/paste domains into visible input.
         if not imported:
-            textarea = page.locator('textarea[placeholder*="pavilion.com"]')
+            text_input = page.locator(INSTANT_TEXT_INPUT_SELECTOR)
             token_input = page.locator(
                 'input[placeholder*="Type some domains"], input[placeholder*="Type or paste more domains"]'
             )
 
-            if textarea.count() > 0:
-                textarea.first.click()
-                textarea.first.fill(joined)
+            if text_input.count() > 0:
+                text_input.first.click()
+                text_input.first.fill(joined)
             elif token_input.count() > 0:
                 token_input.first.click()
                 token_input.first.press("Control+a")
