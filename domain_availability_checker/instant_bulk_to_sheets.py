@@ -44,12 +44,10 @@ SETTINGS = {
 }
 INSTANT_BULK_URL = "https://instantdomainsearch.com/bulk-domain-search"
 INSTANT_TEXT_INPUT_SELECTOR = (
-    'textarea[placeholder*="pavilion.com"], input[placeholder*="pavilion.com"]'
-)
-INSTANT_FORM_SELECTOR = (
-    'input[type="file"], ' + INSTANT_TEXT_INPUT_SELECTOR + ', '
+    'textarea[placeholder*="pavilion.com"], input[placeholder*="pavilion.com"], '
     'input[placeholder*="Type some domains"], input[placeholder*="Type or paste more domains"]'
 )
+INSTANT_FORM_SELECTOR = 'input[type="file"], ' + INSTANT_TEXT_INPUT_SELECTOR
 INSTANT_NAVIGATION_TIMEOUT_MS = 60_000
 INSTANT_FORM_READY_TIMEOUT_MS = 45_000
 INSTANT_CSV_UPLOAD_TIMEOUT_MS = 10_000
@@ -103,11 +101,9 @@ def try_upload_instant_csv(file_input, csv_path: str) -> bool:
         return False
 
 
-def enter_domains_in_token_input(token_input, domains: list[str]) -> None:
-    input_field = token_input.first
-    for domain in domains:
-        input_field.fill(domain)
-        input_field.press("Enter")
+def fill_bulk_text_input(text_input, joined: str) -> None:
+    text_input.first.click()
+    text_input.first.fill(joined)
 
 
 def instant_api_status(item: dict) -> tuple[str, str] | None:
@@ -383,17 +379,9 @@ def scrape_batch_statuses(
         # Fallback path: type/paste domains into visible input.
         if not imported:
             text_input = page.locator(INSTANT_TEXT_INPUT_SELECTOR)
-            token_input = page.locator(
-                'input[placeholder*="Type some domains"], input[placeholder*="Type or paste more domains"]'
-            )
 
             if text_input.count() > 0:
-                text_input.first.click()
-                text_input.first.fill(joined)
-            elif token_input.count() > 0:
-                token_input.first.click()
-                token_input.first.press("Control+a")
-                enter_domains_in_token_input(token_input, domains)
+                fill_bulk_text_input(text_input, joined)
             else:
                 browser.close()
                 return {normalize_domain(d): ("unknown", "bulk input not found") for d in domains}

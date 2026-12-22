@@ -46,23 +46,10 @@ class InstantDomainCheckerTests(unittest.TestCase):
         self.assertEqual(donor_status.validate_instant_batch_size(5000), 5000)
         with self.assertRaises(ValueError):
             donor_status.validate_instant_batch_size(5001)
+        with patch.dict(os.environ, {"INSTANT_BATCH_SIZE": "5000"}):
+            self.assertEqual(donor_status.configured_instant_batch_size(), 5000)
         with patch.dict(os.environ, {"INSTANT_BATCH_SIZE": "2500"}):
-            self.assertEqual(donor_status.configured_instant_batch_size(), 500)
-
-    def test_token_input_enters_each_domain_as_a_separate_token(self):
-        token_input = Mock()
-
-        instant_bulk.enter_domains_in_token_input(token_input, ["one.example", "two.example"])
-
-        self.assertEqual(
-            token_input.first.method_calls,
-            [
-                unittest.mock.call.fill("one.example"),
-                unittest.mock.call.press("Enter"),
-                unittest.mock.call.fill("two.example"),
-                unittest.mock.call.press("Enter"),
-            ],
-        )
+            self.assertEqual(donor_status.configured_instant_batch_size(), 2500)
 
     def test_instant_headless_mode_can_be_configured(self):
         with patch.dict(os.environ, {"INSTANT_HEADLESS": "false"}):
@@ -97,6 +84,15 @@ class InstantDomainCheckerTests(unittest.TestCase):
     def test_instant_form_and_text_input_selectors_match_bulk_input_element(self):
         self.assertIn('input[placeholder*="pavilion.com"]', instant_bulk.INSTANT_FORM_SELECTOR)
         self.assertIn('input[placeholder*="pavilion.com"]', instant_bulk.INSTANT_TEXT_INPUT_SELECTOR)
+        self.assertIn('input[placeholder*="Type or paste more domains"]', instant_bulk.INSTANT_TEXT_INPUT_SELECTOR)
+
+    def test_bulk_text_input_fills_multiline_domain_list(self):
+        text_input = Mock()
+
+        instant_bulk.fill_bulk_text_input(text_input, "one.example\ntwo.example")
+
+        text_input.first.click.assert_called_once_with()
+        text_input.first.fill.assert_called_once_with("one.example\ntwo.example")
 
     def test_csv_upload_timeout_falls_back_to_text_input(self):
         file_input = Mock()
