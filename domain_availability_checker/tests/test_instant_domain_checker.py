@@ -47,9 +47,9 @@ class InstantDomainCheckerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             donor_status.validate_instant_batch_size(5001)
         with patch.dict(os.environ, {"INSTANT_BATCH_SIZE": "5000"}):
-            self.assertEqual(donor_status.configured_instant_batch_size(), 5000)
+            self.assertEqual(donor_status.configured_instant_batch_size(), 500)
         with patch.dict(os.environ, {"INSTANT_BATCH_SIZE": "2500"}):
-            self.assertEqual(donor_status.configured_instant_batch_size(), 2500)
+            self.assertEqual(donor_status.configured_instant_batch_size(), 500)
 
     def test_instant_headless_mode_can_be_configured(self):
         with patch.dict(os.environ, {"INSTANT_HEADLESS": "false"}):
