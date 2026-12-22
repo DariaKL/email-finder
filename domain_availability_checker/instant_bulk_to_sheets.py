@@ -100,6 +100,13 @@ def try_upload_instant_csv(file_input, csv_path: str) -> bool:
         return False
 
 
+def enter_domains_in_token_input(token_input, domains: list[str]) -> None:
+    input_field = token_input.first
+    for domain in domains:
+        input_field.fill(domain)
+        input_field.press("Enter")
+
+
 def instant_api_status(item: dict) -> tuple[str, str] | None:
     registered = item.get("isRegistered")
     if registered is True:
@@ -383,8 +390,7 @@ def scrape_batch_statuses(
             elif token_input.count() > 0:
                 token_input.first.click()
                 token_input.first.press("Control+a")
-                token_input.first.type(joined)
-                token_input.first.press("Enter")
+                enter_domains_in_token_input(token_input, domains)
             else:
                 browser.close()
                 return {normalize_domain(d): ("unknown", "bulk input not found") for d in domains}

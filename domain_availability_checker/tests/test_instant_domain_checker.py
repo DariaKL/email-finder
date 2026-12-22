@@ -47,7 +47,22 @@ class InstantDomainCheckerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             donor_status.validate_instant_batch_size(5001)
         with patch.dict(os.environ, {"INSTANT_BATCH_SIZE": "2500"}):
-            self.assertEqual(donor_status.configured_instant_batch_size(), 2500)
+            self.assertEqual(donor_status.configured_instant_batch_size(), 500)
+
+    def test_token_input_enters_each_domain_as_a_separate_token(self):
+        token_input = Mock()
+
+        instant_bulk.enter_domains_in_token_input(token_input, ["one.example", "two.example"])
+
+        self.assertEqual(
+            token_input.first.method_calls,
+            [
+                unittest.mock.call.fill("one.example"),
+                unittest.mock.call.press("Enter"),
+                unittest.mock.call.fill("two.example"),
+                unittest.mock.call.press("Enter"),
+            ],
+        )
 
     def test_instant_headless_mode_can_be_configured(self):
         with patch.dict(os.environ, {"INSTANT_HEADLESS": "false"}):

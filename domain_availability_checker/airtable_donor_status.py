@@ -26,6 +26,7 @@ ENV_FILES = (BASE_DIR.parent / ".env", BASE_DIR / ".env")
 INSTANT_MCP_URL = "https://mcp.instantdomainsearch.com/mcp"
 INSTANT_MCP_PROTOCOL_VERSION = "2025-03-26"
 PUBLIC_SUFFIX_EXTRACTOR = tldextract.TLDExtract(suffix_list_urls=())
+INSTANT_MAX_BULK_DOMAINS = 500
 SETTINGS = {
     "base_id": "appwWjm2yYVF7zCUV",
     "table_id": "tblR1iWy4L0uIqREg",
@@ -63,7 +64,14 @@ def configured_instant_batch_size() -> int:
         size = int(raw_value)
     except ValueError as error:
         raise ValueError("INSTANT_BATCH_SIZE must be an integer from 1 to 5000") from error
-    return validate_instant_batch_size(size)
+    requested_size = validate_instant_batch_size(size)
+    if requested_size > INSTANT_MAX_BULK_DOMAINS:
+        print(
+            f"INSTANT_BATCH_SIZE={requested_size} exceeds Instant's bulk limit; "
+            f"using {INSTANT_MAX_BULK_DOMAINS} domains per batch.",
+            flush=True,
+        )
+    return min(requested_size, INSTANT_MAX_BULK_DOMAINS)
 
 
 def configured_instant_headless() -> bool:
