@@ -33,7 +33,6 @@ PER_REGISTRY_INTERVAL_SEC = 1.0
 MAX_RETRIES = 4
 MAX_CONSECUTIVE_REGISTRY_FAILURES = 2
 BATCH_SIZE = 10
-ACCESS_BLOCK_RESULTS = {"http_401", "http_403", "http_429", "registry_unavailable"}
 STOP_REQUESTED = threading.Event()
 
 
@@ -282,11 +281,6 @@ def check_registry_group(domains, services, limiter, results) -> None:
         results.put((domain, status, result))
 
 
-def should_stop_for_access_blocks(completed: int, counts: Counter[str]) -> bool:
-    blocked = sum(counts[result] for result in ACCESS_BLOCK_RESULTS)
-    return completed >= 10 and counts["free"] == 0 and counts["busy"] == 0 and blocked == completed
-
-
 def write_batch(table, pending: list[dict]) -> None:
     if pending:
         table.batch_update(pending, typecast=True)
@@ -367,14 +361,6 @@ def run(
             counts[result] += 1
             if status:
                 counts[status] += 1
-            if should_stop_for_access_blocks(completed, counts):
-                print(
-                    f"No RDAP classifications after {completed} checks; all responses were access-blocked. "
-                    "Stopping without writing unconfirmed statuses.",
-                    flush=True,
-                )
-                STOP_REQUESTED.set()
-                break
             if status:
                 if recheck_need_to_check and status == "need to check":
                     counts["unchanged"] += len(targets[domain])

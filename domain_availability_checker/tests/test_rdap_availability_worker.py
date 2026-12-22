@@ -78,12 +78,31 @@ class RdapAvailabilityWorkerTests(unittest.TestCase):
         self.assertEqual(results.get_nowait(), ("one.com", "need to check", "http_403"))
         self.assertEqual(results.get_nowait(), ("two.com", "need to check", "registry_unavailable"))
 
-    def test_stops_before_writing_when_initial_results_are_all_access_blocked(self):
-        counts = Counter({"http_403": 1, "registry_unavailable": 9, "need to check": 10})
+    def test_run_writes_fallback_statuses_after_registry_access_block(self):
+        targets = {f"domain{index}.com": [f"rec{index}"] for index in range(10)}
+        table = Mock()
+        written = []
+        table.batch_update.side_effect = lambda updates, **_kwargs: written.extend(updates)
+        api = Mock()
+        api.table.return_value = table
+        limiter = Mock()
+        limiter.get.return_value = Mock(status_code=403)
 
-        self.assertTrue(worker.should_stop_for_access_blocks(10, counts))
-        counts["busy"] = 1
-        self.assertFalse(worker.should_stop_for_access_blocks(10, counts))
+        with (
+            patch.dict("os.environ", {"AIRTABLE_TOKEN": "test-token"}),
+            patch.object(worker, "Api", return_value=api),
+            patch.object(worker, "load_targets", return_value=(targets, 10)),
+            patch.object(worker, "load_bootstrap", return_value={"com": ("https://rdap.example",)}),
+            patch.object(worker, "RegistryRateLimiter", return_value=limiter),
+            patch.object(worker.signal, "signal"),
+            patch.object(worker.time, "sleep"),
+        ):
+            result = worker.run()
+
+        self.assertEqual(result, 0)
+        table.batch_update.assert_called_once()
+        self.assertEqual(len(written), 10)
+        self.assertTrue(all(update["fields"]["RDAP"] == "need to check" for update in written))
 
     def test_http_404_is_free_when_optional_json_body_is_absent(self):
         valid_404 = Mock(status_code=404)
